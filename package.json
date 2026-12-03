@@ -1,0 +1,11 @@
+{
+  "name": "caja-restaurante",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Caja registradora y cierres de efectivo para restaurantes. Cloudflare + Supabase.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "dev": "npx --yes serve public -l 8787"
+  }
+}

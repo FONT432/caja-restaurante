@@ -1,0 +1,11 @@
+{
+  "name": "Caja · POS de efectivo",
+  "short_name": "Caja",
+  "description": "Caja registradora en efectivo para restaurantes.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#262932",
+  "theme_color": "#262932",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

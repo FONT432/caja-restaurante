@@ -1,0 +1,10 @@
+// Cloudflare Workers (Static Assets). Cloudflare lo detecta al conectar el repositorio de GitHub.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "caja-restaurante",
+  "compatibility_date": "2025-06-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "single-page-application"
+  }
+}
