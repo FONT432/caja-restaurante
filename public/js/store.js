@@ -114,7 +114,7 @@ export const store = {
   },
 
   async loadRestaurants() {
-    const { data, error } = await this.sb.from('restaurants').select('id,name,currency,takeout_float_cents,created_at').order('created_at');
+    const { data, error } = await this.sb.from('restaurants').select('id,name,currency,takeout_float_cents,tax_bps,created_at').order('created_at');
     if (error) {
       const last = LS.get('caja:lastRestaurant');
       if (last) { this.restaurant = last; this.loadCache(); return 'ready'; }

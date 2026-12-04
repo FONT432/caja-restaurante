@@ -14,12 +14,15 @@ e historial que no se puede borrar, para que nunca haya confusión con el dueño
 
 ### 1. Caja registradora (efectivo)
 1. **Abrir caja:** se cuenta el fondo inicial por billete y moneda ($100 … 1¢). Botón *Usar fondo anterior* para abrir en 2 segundos.
-2. **Cobrar:** escribes el total en el teclado y luego eliges un camino:
-   - **Pago rápido de 1 toque:** botones *Exacto*, *$14*, *$15*, *$20*, *$50*, *$100*, que se calculan según el total. Un toque completa la venta.
-   - **Tocar los billetes** que entregó el cliente (2×$20, 1×$5…) y presionar *Cobrar* / Enter.
-3. **Cambio:** la app dice cuánto devolver **y con qué billetes y monedas exactos** (ej. 1×$5, 1×$1, 2×25¢, 1×5¢), usando solo lo que hay en la caja.
-   - Si no hay forma física de dar el cambio exacto, lo avisa antes de cobrar.
-   - El algoritmo es exacto: primero intenta el método voraz y, si no alcanza, usa programación dinámica (encuentra, por ejemplo, $60 con 3×$20 cuando el método voraz se trabaría con el $50).
+2. **Cobrar con el menú:** el menú completo de Sushi Sake Miami ya está cargado con sus **precios exactos** (482 botones, en `public/js/menu.js`).
+   - Tocas lo que pidió el cliente y la cuenta se suma sola (con `−`/`+` para cantidades).
+   - **Lupa:** escribe cualquier letra (o `/`) y busca al instante, aunque escribas sin acentos. `Enter` agrega el primer resultado.
+   - *Otro monto* agrega algo que no está en el menú. Los platos sin precio fijo piden el precio al tocarlos.
+   - Impuesto de venta opcional en *Ajustes* (ej. 7% en Miami-Dade).
+   - Solo escribes **cuánto dinero te dio el cliente**: botones *Exacto*, *$30*, *$40*… (1 toque completa la venta), tocar los billetes, o *Escribir monto*.
+3. **Cambio, explicado para cualquiera:** la app dibuja los billetes y monedas que hay que dar, paso a paso (*"Toma 1 billete de $10"*, *"Toma 2 monedas de 25¢ (la grande)"*) y te dice cómo contarlo en voz alta: $10 → $11 → $12 → $13 ✓.
+   - Usa solo lo que **realmente** hay en la caja (algoritmo exacto con programación dinámica).
+   - **Si no hay cambio exacto**, te dice qué billete sacar de la caja y por cuáles cambiarlo (ej. *"Saca 1 billete de $20 y cámbialo por 1 de $10, 1 de $5 y 5 de $1"*). Tocas *Ya lo cambié* y queda registrado en el historial.
 4. **Entradas y salidas de efectivo** con motivo (pago a proveedor, cambio del banco…).
 5. **Recontar / cambiar billetes:** registra un $20 cambiado por 20×$1 sin alterar el total. Si hay diferencia, queda registrada como ajuste.
 6. **Cierre de caja a ciegas:** el cajero cuenta sin ver el esperado. Luego aparece *Esperado vs Contado*, la diferencia y el detalle por denominación. Se puede imprimir con espacio para firma.
@@ -52,7 +55,7 @@ e historial que no se puede borrar, para que nunca haya confusión con el dueño
 | La base de datos **vuelve a verificar** cada cálculo: cambio = recibido − total, total = suma de los billetes, propina = retiro − ventas, división noche exacta. Un cálculo incorrecto se **rechaza**. | `supabase/schema.sql` (CHECK) |
 | El historial es **solo de inserción**: sin UPDATE ni DELETE ni TRUNCATE, ni siquiera desde el navegador. | `schema.sql` (permisos + RLS) |
 | Los reintentos sin internet **no duplican** cobros: cada registro tiene un ID único que se genera en el dispositivo. | `public/js/store.js` |
-| Pruebas automáticas: 15 casos, incluyendo 3,000 casos aleatorios comparados contra búsqueda exhaustiva. | `tests/money.test.mjs` |
+| Pruebas automáticas: 21 casos, incluyendo 3,000 casos aleatorios comparados contra búsqueda exhaustiva. | `tests/money.test.mjs` |
 
 ```bash
 npm test
@@ -97,11 +100,10 @@ En cada tablet o caja del restaurante se inicia sesión una vez con la cuenta de
 ## Uso rápido con teclado (caja con teclado físico)
 | Tecla | Acción |
 |---|---|
-| `0-9` | Escribir el total (o lo recibido, según el campo activo) |
-| `Tab` | Cambiar entre *Total* y *Recibido* |
+| Letras o `/` | Buscar en el menú (lupa) · `Enter` agrega el primer resultado |
+| `0-9` | Escribir cuánto dinero dio el cliente |
 | `Enter` | Cobrar / *Siguiente cliente* |
-| `Esc` | Nueva venta (limpiar) |
-| `Backspace` | Borrar dígito |
+| `Esc` | Limpiar búsqueda / nueva venta |
 
 ---
 
@@ -117,6 +119,7 @@ public/              ← lo que publica Cloudflare
   js/store.js        ← datos offline-first + sincronización con Supabase
   js/app.js          ← interfaz
   js/i18n.js         ← Español / English
+  js/menu.js         ← menú con precios (generado por tools/build_menu.py)
 supabase/schema.sql  ← tablas, validaciones, seguridad, auditoría
 tests/               ← pruebas de la matemática
 wrangler.jsonc       ← configuración de Cloudflare

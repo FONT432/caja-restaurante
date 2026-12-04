@@ -1,6 +1,7 @@
 import * as M from './money.js';
 import { store, uuid, sha256Hex } from './store.js';
 import { I18N } from './i18n.js';
+import { MENU } from './menu.js';
 
 const { fmt, fmtSigned, DENOMS } = M;
 
@@ -24,10 +25,12 @@ const S = {
   takeout: { shift: 'day', sales: '', note: '', replaces: null },
   hist: { range: 'today', type: 'all', emp: 'all', q: '' },
   modal: null,
+  menuQ: '',
+  menuCat: null,
   lastActivity: Date.now(),
   autoLockMin: LSget('caja:autolock', 10),
 };
-function newSale() { return { total: 0, tendered: {}, target: 'total', typed: '', customTendered: false, ref: '' }; }
+function newSale() { return { lines: [], total: 0, tendered: {}, customTendered: false, ref: '', breakSugg: null }; }
 
 /* =====================================================================
    Utilidades
@@ -373,32 +376,96 @@ function openSession() {
   go();
 }
 
-/* ---------- Cobro (POS) ---------- */
+/* ---------- Cobro (POS) con menú ---------- */
+const ICON_SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
+const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const MENU_INDEX = MENU.flatMap(c => c.items.map(i => ({ ...i, cat: c.id, catLabel: c.label, hay: norm(`${i.name} ${i.desc} ${c.label} ${i.group}`) })));
+const taxBps = () => store.restaurant?.tax_bps || 0;
+
+function regTotals() { return M.orderTotals(S.reg.lines, taxBps()); }
+
 function registerPOS(el, s) {
-  el.innerHTML = `<div class="pos">
-    <section class="panel">
-      <button class="amount-display" id="posTotal" data-act="target" data-t="total"><span class="cap">${t('total_due')}</span><span id="posTotalV"></span></button>
-      <input id="posRef" style="margin-top:10px" maxlength="60" placeholder="${t('ref_ph')}" value="${esc(S.reg.ref)}" autocomplete="off">
-      ${keypad('pos')}
-      <div class="row" style="margin-top:8px">
-        <button class="btn grow" data-act="pos-clear">${t('new_sale')} <span class="dim small">Esc</span></button>
+  el.innerHTML = `
+  <div class="drawer-bar" id="drawerBar"></div>
+  <div class="pos2">
+    <section class="panel menu-panel">
+      <div class="search">${ICON_SEARCH}
+        <input id="menuQ" type="search" autocomplete="off" placeholder="${t('menu_search_ph')}" value="${esc(S.menuQ || '')}">
+        <button class="x-btn sm ${S.menuQ ? '' : 'hidden'}" id="menuQx" data-act="menu-q-clear" aria-label="${t('clear')}">${ICON.x}</button>
       </div>
+      <div class="cat-chips" id="catChips">
+        ${MENU.map(c => `<button data-act="menu-cat" data-v="${c.id}" class="${S.menuCat === c.id ? 'on' : ''}">${esc(c.label)}</button>`).join('')}
+      </div>
+      <div class="menu-grid" id="menuGrid"></div>
     </section>
 
-    <section class="panel stack">
-      <button class="amount-display sm" id="posTend" data-act="target" data-t="tendered"><span class="cap">${t('received')}</span><span id="posTendV"></span></button>
-      <div><div class="label" style="margin-bottom:8px">${t('quick_pay')}</div><div class="quick" id="quick"></div></div>
-      <div>
-        <div class="row between" style="margin-bottom:8px"><div class="label">${t('tap_bills')}</div>
-          <button class="btn ghost sm" data-act="tend-clear">${t('clear')}</button></div>
-        <div class="tap-grid">${DENOMS.map(d => `<button class="tap ${d.kind}" data-act="tap" data-d="${d.v}">${d.label}<span class="n hidden" id="tapn-${d.v}"></span></button>`).join('')}</div>
+    <section class="panel pay-panel">
+      <div class="row between">
+        <div class="label accent">${t('order')}</div>
+        <div class="row" style="gap:6px">
+          <button class="btn sm" data-act="amount-modal" data-purpose="manual">${ICON.plus}${t('other_amount')}</button>
+          <button class="btn sm ghost" data-act="pos-clear">${t('new_sale')}</button>
+        </div>
       </div>
+      <input id="posRef" maxlength="60" placeholder="${t('ref_ph')}" value="${esc(S.reg.ref)}" autocomplete="off" style="margin:8px 0">
+      <div class="ticket" id="ticket"></div>
+      <div class="totals" id="totals"></div>
+
+      <div class="step-title"><span class="step-n">2</span>${t('how_pays')}</div>
+      <div class="quick" id="quick"></div>
+      <div class="row between" style="margin:10px 0 6px"><div class="label">${t('tap_bills')}</div>
+        <div class="row" style="gap:6px"><button class="btn ghost sm" data-act="amount-modal" data-purpose="tendered">${t('type_amount')}</button>
+        <button class="btn ghost sm" data-act="tend-clear">${t('clear')}</button></div></div>
+      <div class="tap-grid">${DENOMS.map(d => `<button class="tap ${d.kind}" data-act="tap" data-d="${d.v}">${d.label}<span class="n hidden" id="tapn-${d.v}"></span></button>`).join('')}</div>
+      <div class="received-line" id="receivedLine"></div>
+
+      <div class="step-title"><span class="step-n">3</span>${t('give_back_title')}</div>
       <div class="change-box" id="changeBox"></div>
       <button class="btn primary block xl" id="chargeBtn" data-act="charge"></button>
     </section>
-
-    <aside class="panel drawer-mini" id="drawerMini"></aside>
   </div>`;
+  renderMenuGrid();
+  refreshPOS();
+}
+
+function renderMenuGrid() {
+  const grid = $('menuGrid'); if (!grid) return;
+  const q = norm(S.menuQ || '').trim();
+  let list;
+  if (q) {
+    const words = q.split(/\s+/);
+    list = MENU_INDEX.filter(i => words.every(w => i.hay.includes(w))).slice(0, 120);
+  } else {
+    const cat = S.menuCat || MENU[0].id;
+    list = MENU_INDEX.filter(i => i.cat === cat);
+  }
+  document.querySelectorAll('#catChips button').forEach(b => b.classList.toggle('on', !q && b.dataset.v === (S.menuCat || MENU[0].id)));
+  const qty = Object.fromEntries(S.reg.lines.map(l => [l.id, l.qty]));
+  let html = '', lastGroup = null;
+  for (const i of list) {
+    if (!q && i.group && i.group !== lastGroup) { html += `<div class="menu-group">${esc(i.group)}</div>`; lastGroup = i.group; }
+    html += `<button class="menu-item ${qty[i.id] ? 'in' : ''}" data-act="menu-add" data-id="${i.id}">
+      <span class="mi-name">${esc(i.name)}</span>
+      ${q ? `<span class="mi-cat">${esc(i.catLabel)}</span>` : ''}
+      <span class="mi-price">${i.price_cents == null ? t('ask_price') : fmt(i.price_cents)}</span>
+      ${qty[i.id] ? `<span class="mi-qty">${qty[i.id]}</span>` : ''}
+    </button>`;
+  }
+  grid.innerHTML = html || `<div class="empty" style="grid-column:1/-1">${t('menu_no_results', { q: esc(S.menuQ) })}</div>`;
+}
+
+function addLine(item, price) {
+  const R = S.reg;
+  const line = R.lines.find(l => l.id === item.id && l.price_cents === price);
+  if (line) line.qty++;
+  else R.lines.push({ id: item.id, name: item.name, price_cents: price, qty: 1 });
+  buzz();
+  onOrderChanged();
+}
+function onOrderChanged() {
+  // si cambia la cuenta, lo recibido ya no aplica
+  S.reg.total = regTotals().total;
+  renderMenuGrid();
   refreshPOS();
 }
 
@@ -407,85 +474,146 @@ function posState() {
   const r = M.cashSale(S.reg.total, S.reg.tendered, st.counts);
   return { st, r };
 }
-function refreshPOS() {
-  if (!$('posTotalV')) return;
-  const { st, r } = posState();
-  const R = S.reg;
-  $('posTotalV').textContent = fmt(R.total);
-  $('posTotal').classList.toggle('active', R.target === 'total');
-  $('posTendV').textContent = fmt(r.tendered);
-  $('posTend').classList.toggle('active', R.target === 'tendered');
 
-  // Botones rápidos
+function refreshPOS() {
+  if (!$('ticket')) return;
+  const R = S.reg;
+  const tot = regTotals();
+  R.total = tot.total;
+  const { st, r } = posState();
+
+  // Cuenta
+  $('ticket').innerHTML = R.lines.length
+    ? R.lines.map((l, idx) => `<div class="tline">
+        <div class="tl-name">${esc(l.name)}<span class="dim small"> · ${fmt(l.price_cents)}</span></div>
+        <div class="tl-qty">
+          <button class="qbtn" data-act="line-qty" data-i="${idx}" data-delta="-1" aria-label="-">−</button>
+          <b>${l.qty}</b>
+          <button class="qbtn plus" data-act="line-qty" data-i="${idx}" data-delta="1" aria-label="+">+</button>
+        </div>
+        <div class="tl-sum">${fmt(l.price_cents * l.qty)}</div>
+      </div>`).join('')
+    : `<div class="ticket-empty"><span class="step-n">1</span>${t('tap_menu_hint')}</div>`;
+  $('totals').innerHTML = `
+    ${tot.tax ? `<div class="trow"><span>${t('subtotal')}</span><b>${fmt(tot.subtotal)}</b></div>
+    <div class="trow"><span>${t('tax')} (${(taxBps() / 100).toFixed(2).replace(/\.?0+$/, '')}%)</span><b>${fmt(tot.tax)}</b></div>` : ''}
+    <div class="trow big"><span>${t('total_due')}${tot.count ? ` <span class="dim small">· ${t(tot.count === 1 ? 'n_item' : 'n_items', { n: tot.count })}</span>` : ''}</span><b>${fmt(tot.total)}</b></div>`;
+
+  // Pago rápido
   const sugg = M.tenderSuggestions(R.total);
   $('quick').innerHTML = sugg.length
     ? sugg.map((v, i) => `<button class="btn ${i === 0 ? 'exact' : ''}" data-act="quick" data-v="${v}"><small>${i === 0 ? t('exact') : t('pays_with')}</small>${fmt(v)}</button>`).join('')
-    : `<div class="muted small" style="grid-column:1/-1;padding:16px 0">${t('enter_total_first')}</div>`;
-
-  // Contadores de billetes entregados
+    : `<div class="muted small" style="grid-column:1/-1;padding:8px 0">${t('enter_total_first')}</div>`;
   for (const d of DENOMS) {
     const n = $('tapn-' + d.v); const c = R.tendered[d.v] || 0;
     n.textContent = c; n.classList.toggle('hidden', !c);
   }
+  $('receivedLine').innerHTML = r.tendered ? `${t('received')}: <b>${fmt(r.tendered)}</b>${R.customTendered ? ` <span class="dim small">(${t('typed')})</span>` : ''}` : '';
 
-  // Caja de cambio
+  // Cambio
   const box = $('changeBox'); const btn = $('chargeBtn');
   box.className = 'change-box';
-  btn.disabled = true;
-  btn.textContent = t('charge');
+  btn.disabled = true; btn.textContent = t('charge');
+  S.reg.breakSugg = null;
   if (r.status === 'empty') {
-    box.innerHTML = `<div class="label">${t('change')}</div><div class="big dim">$0.00</div><div class="msg">${t('enter_total_first')}</div>`;
+    box.innerHTML = `<div class="kid-msg">${t('kid_wait_order')}</div>`;
   } else if (r.status === 'insufficient') {
-    box.innerHTML = `<div class="label">${t('missing')}</div><div class="big">${fmt(r.due)}</div><div class="msg">${r.tendered ? t('insufficient_d') : t('choose_tender')}</div>`;
+    box.innerHTML = r.tendered
+      ? `<div class="label">${t('missing')}</div><div class="big">${fmt(r.due)}</div><div class="kid-msg">${t('kid_missing', { amount: fmt(r.due) })}</div>`
+      : `<div class="kid-msg">${t('kid_choose_tender', { total: fmt(R.total) })}</div>`;
   } else if (r.status === 'no_change') {
     box.classList.add('bad');
-    box.innerHTML = `<div class="label danger-t">${t('no_change_title')}</div><div class="big danger-t">${fmt(r.change)}</div><div class="msg">${t('no_change_d')}</div>`;
+    const sg = M.suggestBreak(r.change, st.counts, R.tendered);
+    S.reg.breakSugg = sg;
+    box.innerHTML = `<div class="label danger-t">${t('kid_no_change_title')}</div>
+      <div class="kid-msg">${t('kid_no_change', { amount: fmt(r.change) })}</div>
+      ${sg ? breakSteps(sg) : `<div class="kid-msg"><b>${t('kid_no_break')}</b></div>`}`;
   } else {
     box.classList.add('ok');
-    box.innerHTML = `<div class="label accent">${t('give_change')}</div><div class="big">${fmt(r.change)}</div>
-      ${r.change ? chips(r.changeCounts) : `<div class="msg">${t('no_change_needed')}</div>`}
-      ${r.usedTendered ? `<div class="msg warn-t">${t('used_tendered')}</div>` : ''}
-      ${R.customTendered ? `<div class="msg">${t('assumed_bills')}</div>` : ''}`;
+    box.innerHTML = r.change
+      ? `<div class="label accent">${t('give_change')}</div><div class="big">${fmt(r.change)}</div>${giveSteps(r.changeCounts, true)}`
+      : `<div class="label ok-t">${t('exact_paid')}</div><div class="kid-msg">${t('no_change_needed')}</div>`;
     btn.disabled = false;
     btn.textContent = `${t('charge')} ${fmt(R.total)} · Enter`;
   }
   refreshDrawerMini(st);
 }
+
+/* --- Gráficos del dinero, para que cualquiera lo entienda --- */
+function moneyName(v, n = 1) {
+  const d = DENOMS.find(x => x.v === Number(v));
+  return t(d.kind === 'bill' ? (n === 1 ? 'bill_one' : 'bill_many') : (n === 1 ? 'coin_one' : 'coin_many'), { label: d.label, n, nick: t('nick_' + v) });
+}
+function bigMoney(v) {
+  const d = DENOMS.find(x => x.v === Number(v));
+  if (d.kind === 'bill') return `<span class="bigbill d-${v}"><i>${v / 100}</i><b>$${v / 100}</b><em>${v / 100}</em></span>`;
+  return `<span class="bigcoin c-${v}">${v}¢</span>`;
+}
+function moneyPile(v, n) {
+  const show = Math.min(n, 6);
+  return `<span class="pile-pics">${Array.from({ length: show }, () => bigMoney(v)).join('')}${n > show ? `<span class="more">+${n - show}</span>` : ''}</span>`;
+}
+/** Instrucciones paso a paso: "Toma 1 billete de $5" con dibujo. */
+function giveSteps(counts, compact = false) {
+  const rows = DENOMS.filter(d => counts?.[d.v]).map((d, i) => `
+    <div class="give-row ${compact ? 'compact' : ''}">
+      <span class="give-n">${i + 1}</span>
+      ${moneyPile(d.v, counts[d.v])}
+      <span class="give-txt">${t('take')} <b>${moneyName(d.v, counts[d.v])}</b></span>
+    </div>`).join('');
+  const steps = M.countUpSteps(counts);
+  const count = steps.length > 1 ? `<div class="count-up"><span class="label">${t('count_aloud')}</span>
+    ${steps.map((s, i) => `<span class="cu ${i === steps.length - 1 ? 'last' : ''}">${fmt(s.acc)}</span>`).join('<span class="cu-arrow">→</span>')}
+    <span class="cu-ok">✓</span></div>` : '';
+  return `<div class="give-list">${rows}</div>${count}`;
+}
+/** Instrucciones para cambiar un billete y poder dar el cambio exacto. */
+function breakSteps(sg) {
+  const intoTxt = DENOMS.filter(d => sg.into[d.v]).map(d => `<b>${moneyName(d.v, sg.into[d.v])}</b>`).join(` ${t('and')} `);
+  return `<div class="break-box">
+    <div class="label accent">${t('kid_do_this')}</div>
+    <div class="break-step"><span class="give-n">1</span>${moneyPile(sg.give, 1)}<span>${t('kid_break_take', { what: `<b>${moneyName(sg.give, 1)}</b>` })}</span></div>
+    <div class="break-step"><span class="give-n">2</span><span class="arrow-big">⇄</span><span>${t('kid_break_swap', { into: intoTxt })}</span></div>
+    <div class="break-pics">${DENOMS.filter(d => sg.into[d.v]).map(d => moneyPile(d.v, sg.into[d.v])).join('')}</div>
+    <div class="break-step"><span class="give-n">3</span><span>${t('kid_break_done')}</span></div>
+    <button class="btn primary block" data-act="break-done">${t('break_done_btn')}</button>
+  </div>`;
+}
+function applyBreak() {
+  const sg = S.reg.breakSugg; const s = currentSession();
+  if (!sg || !s) return;
+  store.insert('cash_transactions', {
+    session_id: s.id, employee_id: S.employee.id, kind: 'adjust', amount_cents: 0,
+    in_counts: M.normCounts(sg.into), out_counts: { [sg.give]: 1 },
+    in_cents: M.countsTotal(sg.into), out_cents: sg.give,
+    reference: null, reason: t('r_break', { from: moneyName(sg.give, 1) }), note: null,
+  });
+  toast(t('break_ok'));
+  refreshPOS();
+}
+
 function refreshDrawerMini(st = drawerNow()) {
-  const el = $('drawerMini'); if (!el || !st) return;
+  const el = $('drawerBar'); if (!el || !st) return;
   const s = currentSession();
   el.innerHTML = `
-    <div class="row between"><div class="label accent">${esc(s.drawer_name)}</div><span class="muted small">${fmtTime(s.client_at)}</span></div>
-    <div style="font-size:34px;font-weight:900;letter-spacing:-.02em;margin:6px 0 2px">${fmt(st.expected)}</div>
-    <div class="muted small" style="margin-bottom:6px">${t('expected_in_drawer')}</div>
-    <div class="line"><span class="muted">${t('opening')}</span><b>${fmt(st.opening)}</b></div>
-    <div class="line"><span class="muted">${t('cash_sales')} (${st.salesCount})</span><b class="accent-t">${fmt(st.sales)}</b></div>
-    ${st.paidIn ? `<div class="line"><span class="muted">${t('paid_in')}</span><b class="ok-t">+${fmt(st.paidIn)}</b></div>` : ''}
-    ${st.paidOut ? `<div class="line"><span class="muted">${t('paid_out')}</span><b class="danger-t">-${fmt(st.paidOut)}</b></div>` : ''}
-    ${st.adjust ? `<div class="line"><span class="muted">${t('adjustments')}</span><b>${fmtSigned(st.adjust)}</b></div>` : ''}
-    ${st.voidedCount ? `<div class="line"><span class="muted">${t('voided')} (${st.voidedCount})</span><b class="dim">${fmt(st.voided)}</b></div>` : ''}
-    ${!st.consistent ? `<div class="err-box" style="margin-top:8px">${t('inconsistent')}</div>` : ''}
-    <div class="inv-mini">${DENOMS.map(d => `<span class="${(st.counts[d.v] || 0) < 0 ? 'neg' : ''}">${d.label}<b>${st.counts[d.v] || 0}</b></span>`).join('')}</div>
-    <div class="actions">
-      <button class="btn" data-act="move" data-kind="paid_in">${ICON.in}${t('paid_in')}</button>
-      <button class="btn" data-act="move" data-kind="paid_out">${ICON.out}${t('paid_out')}</button>
-      <button class="btn" data-act="recount">${ICON.swap}${t('recount')}</button>
-      <button class="btn outline" data-act="start-close">${ICON.close}${t('close_drawer')}</button>
+    <div class="db-main"><span class="label accent">${esc(s.drawer_name)}</span>
+      <span class="db-amt">${fmt(st.expected)}</span><span class="muted small">${t('expected_in_drawer')}</span></div>
+    <div class="db-stat"><span class="muted small">${t('cash_sales')}</span><b class="accent-t">${fmt(st.sales)}</b><span class="dim small">${t('n_sales', { n: st.salesCount })}</span></div>
+    ${!st.consistent ? `<div class="err-box" style="margin:0">${t('inconsistent')}</div>` : ''}
+    <div class="db-actions">
+      <button class="btn sm" data-act="show-inventory">${t('see_bills')}</button>
+      <button class="btn sm" data-act="move" data-kind="paid_in">${ICON.in}${t('paid_in')}</button>
+      <button class="btn sm" data-act="move" data-kind="paid_out">${ICON.out}${t('paid_out')}</button>
+      <button class="btn sm" data-act="recount">${ICON.swap}${t('recount')}</button>
+      <button class="btn sm outline" data-act="start-close">${ICON.close}${t('close_drawer')}</button>
     </div>`;
 }
 
-function posKey(k) {
-  const R = S.reg;
-  const field = R.target;
-  let cur = field === 'total' ? R.total : M.countsTotal(R.tendered);
-  if (k === 'back') cur = Math.floor(cur / 10);
-  else {
-    const next = Number(String(cur) + k);
-    if (next <= 9999999) cur = next;     // tope $99,999.99
-  }
-  if (field === 'total') R.total = cur;
-  else { R.tendered = M.naturalCounts(cur); R.customTendered = true; }
-  refreshPOS();
+/** Lleva la vista a las instrucciones del cambio (para no tener que bajar a buscarlas). */
+function showChange() {
+  const box = $('changeBox'); if (!box) return;
+  const r = box.getBoundingClientRect();
+  if (r.bottom > innerHeight || r.top < 0) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 function quickPay(v) {
   S.reg.tendered = M.naturalCounts(v);
@@ -493,13 +621,14 @@ function quickPay(v) {
   const { r } = posState();
   if (r.status === 'ok') return completeSale();   // un toque = venta completa (estilo POS)
   refreshPOS();
+  showChange();
 }
 function tapBill(d) {
   const R = S.reg;
   if (R.customTendered) { R.tendered = {}; R.customTendered = false; }
   R.tendered[d] = (R.tendered[d] || 0) + 1;
-  R.target = 'tendered';
   refreshPOS();
+  showChange();
 }
 function completeSale() {
   const s = currentSession(); if (!s) return;
@@ -507,18 +636,42 @@ function completeSale() {
   if (r.status !== 'ok') { buzz(); return; }
   const R = S.reg;
   R.ref = ($('posRef')?.value || '').trim();
+  const tot = regTotals();
+  const items = R.lines.length ? R.lines.map(l => ({ n: l.name, p: l.price_cents, q: l.qty })) : null;
   const tx = store.insert('cash_transactions', {
     session_id: s.id, employee_id: S.employee.id, kind: 'sale',
     amount_cents: R.total,
     in_counts: M.normCounts(R.tendered), out_counts: M.normCounts(r.changeCounts),
     in_cents: r.tendered, out_cents: r.change,
     reference: R.ref || null, reason: null, note: null,
+    items, subtotal_cents: items ? tot.subtotal : null, tax_cents: items ? tot.tax : null,
   });
   S.reg = newSale();
   S.modal = { type: 'done', tx, change: r.change, changeCounts: r.changeCounts, tendered: r.tendered };
   renderModal();
+  renderMenuGrid();
   refreshPOS();
   const ref = $('posRef'); if (ref) ref.value = '';
+}
+
+/* --- Teclado en ventana: monto manual, precio de un plato o lo recibido --- */
+function amountModal(purpose, item = null) {
+  S.modal = { type: 'amount', purpose, item, typed: 0 };
+  renderModal();
+}
+function amountKey(k) {
+  const m = S.modal;
+  if (k === 'back') m.typed = Math.floor(m.typed / 10);
+  else { const next = Number(String(m.typed) + k); if (next <= 9999999) m.typed = next; }
+  const el = $('amountV'); if (el) el.textContent = fmt(m.typed);
+}
+function amountOk() {
+  const m = S.modal; const v = m.typed;
+  if (!v) return toast(t('enter_amount_short'), 'warn');
+  S.modal = null; renderModal();
+  if (m.purpose === 'tendered') { S.reg.tendered = M.naturalCounts(v); S.reg.customTendered = true; refreshPOS(); showChange(); }
+  else if (m.purpose === 'price') addLine(m.item, v);
+  else addLine({ id: 'manual-' + v, name: t('manual_line') }, v);
 }
 
 /* ---------- Entradas / salidas ---------- */
@@ -735,7 +888,7 @@ function filteredHistory() {
     if (ts < a || ts >= b || !typeOk(e)) return false;
     if (H.emp !== 'all' && e.emp !== H.emp) return false;
     if (q) {
-      const hay = [e.row.reference, e.row.reason, e.row.note, empName(e.emp), e.drawer, fmt(e.row.amount_cents ?? e.row.sales_cents ?? e.row.counted_cents ?? e.row.opening_cents ?? 0)].join(' ').toLowerCase();
+      const hay = [e.row.reference, e.row.reason, e.row.note, (e.row.items || []).map(i => i.n).join(' '), empName(e.emp), e.drawer, fmt(e.row.amount_cents ?? e.row.sales_cents ?? e.row.counted_cents ?? e.row.opening_cents ?? 0)].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -744,7 +897,7 @@ function filteredHistory() {
 function evView(e) {
   const r = e.row;
   switch (e.type) {
-    case 'sale': return { cls: 'sale', ico: ICON.sale, title: t('ev_sale') + (r.reference ? ` · ${esc(r.reference)}` : ''), desc: `${t('received')} ${fmt(r.in_cents)} · ${t('change')} ${fmt(r.out_cents)}`, amt: fmt(r.amount_cents) };
+    case 'sale': return { cls: 'sale', ico: ICON.sale, title: t('ev_sale') + (r.reference ? ` · ${esc(r.reference)}` : ''), desc: `${r.items?.length ? esc(r.items.map(i => `${i.q}× ${i.n}`).join(', ')) + ' · ' : ''}${t('received')} ${fmt(r.in_cents)} · ${t('change')} ${fmt(r.out_cents)}`, amt: fmt(r.amount_cents) };
     case 'move': {
       const k = r.kind;
       return { cls: k === 'paid_in' ? 'in' : k === 'paid_out' ? 'out' : '', ico: k === 'paid_in' ? ICON.in : k === 'paid_out' ? ICON.out : ICON.swap,
@@ -820,12 +973,12 @@ function exportCSV() {
   const list = filteredHistory();
   const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const c = v => (v == null ? '' : (v / 100).toFixed(2));
-  const lines = [['fecha', 'hora', 'tipo', 'empleado', 'caja', 'monto', 'recibido', 'cambio', 'referencia', 'motivo/nota', 'estado', 'id'].join(',')];
+  const lines = [['fecha', 'hora', 'tipo', 'empleado', 'caja', 'monto', 'recibido', 'cambio', 'referencia', 'motivo/nota', 'productos', 'estado', 'id'].join(',')];
   for (const e of list) {
     const r = e.row; const d = new Date(e.at);
     const amount = r.amount_cents ?? (e.type === 'takeout' ? r.withdraw_cents : e.type === 'open' ? r.opening_cents : e.type === 'closing' ? r.counted_cents : null);
     lines.push([q(d.toLocaleDateString('en-CA')), q(d.toLocaleTimeString('en-GB')), q(e.type === 'move' ? r.kind : e.type), q(empName(e.emp)), q(e.drawer || ''),
-      c(amount), c(r.in_cents), c(r.out_cents), q(r.reference), q(r.reason || r.note), q(e.voided ? 'ANULADA' : e.replaced ? 'REEMPLAZADO' : 'OK'), q(r.id)].join(','));
+      c(amount), c(r.in_cents), c(r.out_cents), q(r.reference), q(r.reason || r.note), q((r.items || []).map(i => `${i.q}x ${i.n}`).join('; ')), q(e.voided ? 'ANULADA' : e.replaced ? 'REEMPLAZADO' : 'OK'), q(r.id)].join(','));
   }
   const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
@@ -847,6 +1000,7 @@ function screenSettings(el) {
         <div class="label accent" style="margin-bottom:12px">${t('set_restaurant')}</div>
         <div class="field"><label>${t('rest_name')}</label><input id="setName" maxlength="120" value="${esc(r.name)}" ${mgr ? '' : 'disabled'}></div>
         <div class="field"><label>${t('takeout_float')}</label><input id="setFloat" inputmode="decimal" value="${(r.takeout_float_cents / 100).toFixed(2)}" ${mgr ? '' : 'disabled'}></div>
+        <div class="field"><label>${t('tax_rate')}</label><input id="setTax" inputmode="decimal" value="${((r.tax_bps || 0) / 100).toFixed(2)}" ${mgr ? '' : 'disabled'}><div class="muted small" style="margin-top:4px">${t('tax_rate_d')}</div></div>
         ${mgr ? `<button class="btn primary" data-act="set-save">${t('save')}</button>` : `<div class="muted small">${t('manager_only')}</div>`}
       </div>
       <div class="panel">
@@ -941,12 +1095,35 @@ function renderModal() {
       el.innerHTML = `<div class="backdrop"><div class="modal done">
         <div class="lbl">${zero ? t('exact_paid') : t('give_change')}</div>
         <div class="huge ${zero ? 'zero' : ''}">${zero ? '✓ ' + fmt(m.tx.amount_cents) : fmt(m.change)}</div>
-        ${zero ? '' : chips(m.changeCounts, true)}
+        ${zero ? `<div class="kid-msg">${t('no_change_needed')}</div>` : giveSteps(m.changeCounts)}
         <div class="sub">${t('sale_summary', { total: fmt(m.tx.amount_cents), paid: fmt(m.tendered) })}</div>
         <div class="modal-foot">
           <button class="btn danger" data-act="void-last">${t('undo')}</button>
           <button class="btn primary xl" style="flex:2" data-act="next-customer" autofocus>${t('next_customer')} · Enter</button>
         </div></div></div>`;
+      break;
+    }
+    case 'amount': {
+      const title = m.purpose === 'tendered' ? t('amount_tendered_title') : m.purpose === 'price' ? t('amount_price_title', { name: m.item.name }) : t('amount_manual_title');
+      el.innerHTML = modalFrame(esc(title), `
+        <div class="amount-display active"><span class="cap">${m.purpose === 'tendered' ? t('received') : t('price')}</span><span id="amountV">${fmt(m.typed)}</span></div>
+        <div class="muted small" style="margin:8px 0">${t('amount_hint')}</div>
+        ${keypad('amount')}`,
+        `<button class="btn" data-act="modal-close">${t('cancel')}</button><button class="btn primary" data-act="amount-ok">${t('confirm')} · Enter</button>`);
+      break;
+    }
+    case 'inventory': {
+      const st = drawerNow();
+      el.innerHTML = modalFrame(t('see_bills'), `
+        <div class="muted small" style="margin-bottom:10px">${t('inventory_d', { total: fmt(st.expected) })}</div>
+        <div class="inv-list">${DENOMS.map(d => `<div class="inv-row ${(st.counts[d.v] || 0) < 0 ? 'neg' : ''}">${bigMoney(d.v)}<span>${esc(moneyName(d.v, 2))}</span><b>× ${st.counts[d.v] || 0}</b><span class="dim">${fmt((st.counts[d.v] || 0) * d.v)}</span></div>`).join('')}</div>
+        <div class="line" style="margin-top:10px"><span class="muted">${t('opening')}</span><b>${fmt(st.opening)}</b></div>
+        <div class="line"><span class="muted">${t('cash_sales')} (${st.salesCount})</span><b class="accent-t">${fmt(st.sales)}</b></div>
+        ${st.paidIn ? `<div class="line"><span class="muted">${t('paid_in')}</span><b class="ok-t">+${fmt(st.paidIn)}</b></div>` : ''}
+        ${st.paidOut ? `<div class="line"><span class="muted">${t('paid_out')}</span><b class="danger-t">-${fmt(st.paidOut)}</b></div>` : ''}
+        ${st.adjust ? `<div class="line"><span class="muted">${t('adjustments')}</span><b>${fmtSigned(st.adjust)}</b></div>` : ''}
+        ${st.voidedCount ? `<div class="line"><span class="muted">${t('voided')} (${st.voidedCount})</span><b class="dim">${fmt(st.voided)}</b></div>` : ''}`,
+        `<button class="btn primary" data-act="modal-close">${t('done')}</button>`);
       break;
     }
     case 'move': {
@@ -1090,6 +1267,8 @@ function txDetail(x) {
       <div class="big">${t('amount')}</div><div class="big">${x.kind === 'adjust' ? fmtSigned(x.amount_cents) : fmt(x.amount_cents)}</div>
       ${x.kind === 'sale' ? `<div>${t('received')}</div><div>${fmt(x.in_cents)}</div><div>${t('change')}</div><div>${fmt(x.out_cents)}</div>` : ''}
     </div>
+    ${x.items?.length ? `<div class="label" style="margin-top:14px">${t('order')}</div><div class="ticket static">${x.items.map(i => `<div class="tline"><div class="tl-name">${esc(i.n)}<span class="dim small"> · ${fmt(i.p)}</span></div><div class="tl-qty"><b>${i.q}</b></div><div class="tl-sum">${fmt(i.p * i.q)}</div></div>`).join('')}</div>
+      ${x.tax_cents ? `<div class="line"><span class="muted">${t('subtotal')}</span><b>${fmt(x.subtotal_cents)}</b></div><div class="line"><span class="muted">${t('tax')}</span><b>${fmt(x.tax_cents)}</b></div>` : ''}` : ''}
     ${Object.keys(x.in_counts || {}).length ? `<div class="label" style="margin-top:14px">${t('in_drawer')}</div>${chips(x.in_counts)}` : ''}
     ${Object.keys(x.out_counts || {}).length ? `<div class="label" style="margin-top:14px">${t('out_drawer')}</div>${chips(x.out_counts)}` : ''}
     <div class="dim small selectable" style="margin-top:14px">ID ${x.id}${x.created_at ? ' · ' + t('synced_at', { when: fmtDT(x.created_at) }) : ''}</div>`;
@@ -1195,7 +1374,7 @@ async function onAct(act, el) {
     /* --- teclados --- */
     case 'key':
       if (ds.scope === 'pin') pinKey(ds.k);
-      else if (ds.scope === 'pos') posKey(ds.k);
+      else if (ds.scope === 'amount') amountKey(ds.k);
       else if (ds.scope === 'mgr') mgrKey(ds.k);
       break;
 
@@ -1211,13 +1390,29 @@ async function onAct(act, el) {
     }
     case 'open-session': openSession(); break;
     case 'join-session': LSset(sessionKey(), ds.id); S.regMode = 'pos'; renderScreen(); break;
-    case 'target': S.reg.target = ds.t; refreshPOS(); break;
+    case 'menu-cat': S.menuCat = ds.v; S.menuQ = ''; if ($('menuQ')) $('menuQ').value = ''; $('menuQx')?.classList.add('hidden'); renderMenuGrid(); $('menuGrid').scrollTop = 0; break;
+    case 'menu-q-clear': S.menuQ = ''; $('menuQ').value = ''; $('menuQx').classList.add('hidden'); renderMenuGrid(); $('menuQ').focus(); break;
+    case 'menu-add': {
+      const item = MENU_INDEX.find(i => i.id === ds.id); if (!item) break;
+      if (item.price_cents == null) amountModal('price', item); else addLine(item, item.price_cents);
+      break;
+    }
+    case 'line-qty': {
+      const l = S.reg.lines[Number(ds.i)]; if (!l) break;
+      l.qty += Number(ds.delta);
+      if (l.qty <= 0) S.reg.lines.splice(Number(ds.i), 1);
+      onOrderChanged(); break;
+    }
+    case 'amount-modal': amountModal(ds.purpose); break;
+    case 'amount-ok': amountOk(); break;
+    case 'show-inventory': S.modal = { type: 'inventory' }; renderModal(); break;
+    case 'break-done': applyBreak(); break;
     case 'quick': quickPay(Number(ds.v)); break;
     case 'tap': tapBill(Number(ds.d)); break;
     case 'tend-clear': S.reg.tendered = {}; S.reg.customTendered = false; refreshPOS(); break;
-    case 'pos-clear': S.reg = newSale(); if ($('posRef')) $('posRef').value = ''; refreshPOS(); break;
+    case 'pos-clear': S.reg = newSale(); if ($('posRef')) $('posRef').value = ''; renderMenuGrid(); refreshPOS(); break;
     case 'charge': completeSale(); break;
-    case 'next-customer': S.modal = null; renderModal(); S.reg.target = 'total'; refreshPOS(); break;
+    case 'next-customer': S.modal = null; renderModal(); refreshPOS(); break;
     case 'void-last': {
       const tx = S.modal.tx;
       withManager(approver => { voidTx(tx, t('v_immediate'), approver); S.modal = null; renderModal(); refreshPOS(); });
@@ -1270,8 +1465,9 @@ async function onAct(act, el) {
     /* --- ajustes --- */
     case 'set-save': {
       const name = $('setName').value.trim(); const fl = M.parseMoney($('setFloat').value);
-      if (!name || fl == null) return toast(t('invalid_value'), 'warn');
-      try { await store.updateRestaurant({ name, takeout_float_cents: fl }); toast(t('saved')); render(); }
+      const tax = M.parseMoney($('setTax').value || '0');   // 7.00 % -> 700 (puntos básicos)
+      if (!name || fl == null || tax == null || tax > 3000) return toast(t('invalid_value'), 'warn');
+      try { await store.updateRestaurant({ name, takeout_float_cents: fl, tax_bps: tax }); toast(t('saved')); render(); }
       catch (e) { toast(e.message || String(e), 'err'); }
       break;
     }
@@ -1350,15 +1546,29 @@ function onKeyDown(e) {
   if (S.step === 'lock' && e.key === 'Backspace') { pinKey('back'); return; }
   if (S.modal?.type === 'mgrPin' && (/^\d$/.test(e.key) || e.key === 'Backspace')) { mgrKey(e.key === 'Backspace' ? 'back' : e.key); e.preventDefault(); return; }
   if (S.modal?.type === 'done' && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); onAct('next-customer', document.body); return; }
+  if (S.modal?.type === 'amount') {
+    if (/^\d$/.test(e.key)) { amountKey(e.key); e.preventDefault(); return; }
+    if (e.key === 'Backspace') { amountKey('back'); e.preventDefault(); return; }
+    if (e.key === 'Enter') { amountOk(); e.preventDefault(); return; }
+  }
   if (e.key === 'Escape' && S.modal) { onAct('modal-close', document.body); return; }
-  if (S.step !== 'app' || S.screen !== 'register' || !$('posTotalV') || S.modal) return;
+  if (S.step !== 'app' || S.screen !== 'register' || !$('menuQ') || S.modal) return;
+  const q = $('menuQ');
+  if (e.target === q) {
+    if (e.key === 'Escape') { onAct('menu-q-clear', document.body); q.blur(); e.preventDefault(); }
+    else if (e.key === 'Enter') {   // Enter en la lupa = agregar el primer resultado
+      e.preventDefault();
+      const first = document.querySelector('#menuGrid .menu-item'); if (first && S.menuQ) first.click();
+    }
+    return;
+  }
   if (typing && e.target.id !== 'posRef') return;
   if (e.target.id === 'posRef' && e.key !== 'Enter') return;
-  if (/^\d$/.test(e.key)) { posKey(e.key); e.preventDefault(); }
-  else if (e.key === 'Backspace') { posKey('back'); e.preventDefault(); }
+  if (e.key === '/') { q.focus(); q.select(); e.preventDefault(); }
+  else if (/^\d$/.test(e.key)) { amountModal('tendered'); amountKey(e.key); e.preventDefault(); }
+  else if (/^[a-zA-ZñÑáéíóú]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { q.focus(); }  // escribir = buscar
   else if (e.key === 'Enter') { e.preventDefault(); completeSale(); }
   else if (e.key === 'Escape') onAct('pos-clear', document.body);
-  else if (e.key === 'Tab') { S.reg.target = S.reg.target === 'total' ? 'tendered' : 'total'; refreshPOS(); e.preventDefault(); }
 }
 
 function bind() {
@@ -1375,6 +1585,7 @@ function bind() {
     else if (el.id === 'toSales') { S.takeout.sales = el.value; refreshTakeout(); }
     else if (el.id === 'toNote') S.takeout.note = el.value;
     else if (el.id === 'posRef') S.reg.ref = el.value;
+    else if (el.id === 'menuQ') { S.menuQ = el.value; $('menuQx').classList.toggle('hidden', !el.value); renderMenuGrid(); $('menuGrid').scrollTop = 0; }
     else if (el.id === 'hQ') { S.hist.q = el.value; refreshHistory(); }
     else if (el.id === 'moveReason' && S.modal) S.modal.reason = el.value;
   });
@@ -1399,7 +1610,7 @@ function bind() {
     const pill = $('syncPill'); if (pill) pill.innerHTML = syncPill();
     if (what === 'data' && !S.modal) {
       if (S.screen === 'history') refreshHistory();
-      else if (S.screen === 'register' && $('drawerMini')) refreshDrawerMini();
+      else if (S.screen === 'register' && $('drawerBar')) refreshDrawerMini();
     }
   });
 

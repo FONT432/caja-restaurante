@@ -146,6 +146,36 @@ create table if not exists public.cash_transactions (
     end
   )
 );
+-- Productos del pedido (botones del menú): [{"n":"Nombre","p":1295,"q":2}, ...]
+-- La base de datos comprueba que la suma de productos + impuesto = total cobrado.
+create or replace function public.items_total(j jsonb) returns bigint
+language sql immutable as $$
+  select coalesce(sum((e->>'p')::bigint * (e->>'q')::bigint), 0)::bigint
+  from jsonb_array_elements(j) e
+$$;
+create or replace function public.items_valid(j jsonb) returns boolean
+language sql immutable as $$
+  select jsonb_typeof(j) = 'array' and jsonb_array_length(j) between 1 and 200 and not exists (
+    select 1 from jsonb_array_elements(j) e
+    where jsonb_typeof(e) <> 'object'
+       or jsonb_typeof(e->'n') <> 'string' or length(e->>'n') not between 1 and 120
+       or jsonb_typeof(e->'p') <> 'number' or (e->>'p') !~ '^[0-9]{1,7}$'
+       or jsonb_typeof(e->'q') <> 'number' or (e->>'q') !~ '^[1-9][0-9]{0,2}$')
+$$;
+alter table public.cash_transactions add column if not exists items jsonb;
+alter table public.cash_transactions add column if not exists subtotal_cents bigint;
+alter table public.cash_transactions add column if not exists tax_cents bigint;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'items_ok') then
+    alter table public.cash_transactions add constraint items_ok check (
+      (items is null and subtotal_cents is null and tax_cents is null)
+      or (kind = 'sale' and items is not null and public.items_valid(items)
+          and subtotal_cents = public.items_total(items)
+          and tax_cents between 0 and subtotal_cents
+          and subtotal_cents + tax_cents = amount_cents));
+  end if;
+end $$;
+
 create index if not exists cash_tx_rest_time on public.cash_transactions (restaurant_id, client_at desc);
 create index if not exists cash_tx_session on public.cash_transactions (session_id);
 
@@ -267,7 +297,13 @@ grant select, insert on public.employees, public.register_sessions, public.cash_
 revoke all on all tables in schema public from anon;
 revoke truncate, delete, references, trigger on all tables in schema public from authenticated;
 revoke update on all tables in schema public from authenticated;
-grant update (name, takeout_float_cents, currency) on public.restaurants to authenticated;
+alter table public.restaurants add column if not exists tax_bps int not null default 0;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'tax_bps_ok') then
+    alter table public.restaurants add constraint tax_bps_ok check (tax_bps between 0 and 3000);
+  end if;
+end $$;
+grant update (name, takeout_float_cents, currency, tax_bps) on public.restaurants to authenticated;
 grant update (name, pin_hash, role, active) on public.employees to authenticated;
 revoke insert on public.restaurants, public.members, public.audit_log from authenticated;
 grant usage, select on all sequences in schema public to authenticated;

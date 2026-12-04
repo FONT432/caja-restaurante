@@ -359,3 +359,72 @@ export function splitEven(cents, n) {
   let extra = cents - base * n;
   return Array.from({ length: n }, () => base + (extra-- > 0 ? 1 : 0));
 }
+
+/* ------------------------------------------------------------------ */
+/* Sugerir qué billete cambiar cuando NO hay cambio exacto             */
+/* ------------------------------------------------------------------ */
+
+/** Formas comunes de "romper" una pieza en piezas más chicas (lo que te da un banco o el gerente). */
+export const BREAKS = {
+  10000: [{ 2000: 5 }, { 5000: 1, 2000: 2, 1000: 1 }],
+  5000:  [{ 2000: 2, 1000: 1 }, { 2000: 2, 500: 2 }, { 1000: 5 }],
+  2000:  [{ 1000: 1, 500: 2 }, { 1000: 2 }, { 1000: 1, 500: 1, 100: 5 }, { 500: 4 }],
+  1000:  [{ 500: 2 }, { 500: 1, 100: 5 }, { 100: 10 }],
+  500:   [{ 100: 5 }],
+  100:   [{ 25: 4 }, { 25: 3, 10: 2, 5: 1 }, { 25: 2, 10: 4, 5: 2 }],
+  25:    [{ 10: 2, 5: 1 }, { 5: 5 }, { 10: 2, 1: 5 }],
+  10:    [{ 5: 2 }, { 5: 1, 1: 5 }, { 1: 10 }],
+  5:     [{ 1: 5 }],
+};
+
+/**
+ * Cuando no se puede dar el cambio exacto, busca UN billete/moneda de la caja
+ * (o de lo que entregó el cliente) que, cambiado por piezas más chicas, permita
+ * dar el cambio exacto. Prueba primero las piezas más chicas (el cambio más fácil de conseguir).
+ * @returns {{give:number, into:object, changeCounts:object}|null}
+ */
+export function suggestBreak(change, drawerCounts, tenderedCounts = {}) {
+  if (!Number.isSafeInteger(change) || change <= 0) return null;
+  const pool = addCounts(drawerCounts, tenderedCounts);
+  for (const d of [...DENOM_VALUES].reverse()) {
+    if (!((pool[d] || 0) > 0) || !BREAKS[d]) continue;
+    for (const into of BREAKS[d]) {
+      const after = addCounts(subCounts(pool, { [d]: 1 }), into);
+      const cc = makeChange(change, after);
+      if (cc) return { give: d, into, changeCounts: cc };
+    }
+  }
+  return null;
+}
+
+/** Pasos para contar el cambio en voz alta: [655 -> 500, 600, 625, 650, 655] */
+export function countUpSteps(changeCounts) {
+  const steps = [];
+  let acc = 0;
+  for (const d of DENOM_VALUES) {
+    for (let i = 0; i < (changeCounts?.[d] || 0); i++) { acc += d; steps.push({ d, acc }); }
+  }
+  return steps;
+}
+
+/* ------------------------------------------------------------------ */
+/* Pedido por menú                                                     */
+/* ------------------------------------------------------------------ */
+
+/** Impuesto en centavos, redondeo comercial (half-up). bps = puntos base (700 = 7%). */
+export function taxFor(subtotal, bps) {
+  if (!bps) return 0;
+  return Math.floor((subtotal * bps + 5000) / 10000);
+}
+
+/** lines: [{price_cents, qty}] -> {subtotal, tax, total, count} */
+export function orderTotals(lines, bps = 0) {
+  let subtotal = 0, count = 0;
+  for (const l of lines || []) {
+    const q = Math.max(0, Math.trunc(l.qty || 0));
+    subtotal += Math.trunc(l.price_cents) * q;
+    count += q;
+  }
+  const tax = taxFor(subtotal, bps);
+  return { subtotal, tax, total: subtotal + tax, count };
+}

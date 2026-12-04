@@ -1,6 +1,6 @@
 /* Service worker: la app abre y cobra aunque se caiga el internet. */
-const CACHE = 'caja-v1.0.0';
-const SHELL = ['/', '/index.html', '/styles.css', '/config.js', '/js/app.js', '/js/money.js', '/js/store.js', '/js/i18n.js', '/icon.svg', '/manifest.webmanifest'];
+const CACHE = 'caja-v1.1.0';
+const SHELL = ['/', '/index.html', '/styles.css', '/config.js', '/js/app.js', '/js/money.js', '/js/store.js', '/js/i18n.js', '/js/menu.js', '/icon.svg', '/manifest.webmanifest'];
 const SDK = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 
 self.addEventListener('install', e => {

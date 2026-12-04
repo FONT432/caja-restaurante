@@ -182,3 +182,52 @@ test('splitEven', () => {
   assert.deepEqual(splitEven(1001, 2), [501, 500]);
   assert.deepEqual(splitEven(1000, 3), [334, 333, 333]);
 });
+
+import { suggestBreak, countUpSteps, orderTotals, taxFor, BREAKS } from '../public/js/money.js';
+
+test('BREAKS: cada cambio de billete conserva el valor', () => {
+  for (const [d, list] of Object.entries(BREAKS)) for (const into of list) assert.equal(countsTotal(into), Number(d));
+});
+
+test('suggestBreak: sin monedas, sugiere cambiar un $1 por monedas', () => {
+  // caja: 2×$20, 3×$1, sin monedas. Cobro $13.45, paga $20 -> cambio $6.55
+  const drawer = { 2000: 2, 500: 1, 100: 3 };
+  assert.equal(cashSale(1345, { 2000: 1 }, drawer).status, 'no_change');
+  const s = suggestBreak(655, drawer, { 2000: 1 });
+  assert.equal(s.give, 100);
+  assert.equal(countsTotal(s.changeCounts), 655);
+  const after = addCounts(subCounts(addCounts(drawer, { 2000: 1 }), { 100: 1 }), s.into);
+  for (const [d, c] of Object.entries(s.changeCounts)) assert.ok(c <= after[d]);
+});
+
+test('suggestBreak: solo billetes grandes, sugiere romper un $20', () => {
+  const s = suggestBreak(1500, { 2000: 3 }, { 2000: 1 });
+  assert.equal(s.give, 2000);
+  assert.equal(countsTotal(s.changeCounts), 1500);
+});
+
+test('suggestBreak: propiedad — si sugiere, el cambio es posible tras el cambio de billete', () => {
+  let seed = 99; const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  for (let i = 0; i < 800; i++) {
+    const inv = {}; for (const d of DENOM_VALUES) if (rnd(2)) inv[d] = rnd(4);
+    const change = 1 + rnd(9999);
+    const s = suggestBreak(change, inv);
+    if (!s) continue;
+    const after = addCounts(subCounts(inv, { [s.give]: 1 }), s.into);
+    assert.equal(countsTotal(s.changeCounts), change);
+    for (const [d, c] of Object.entries(s.changeCounts)) assert.ok(c <= (after[d] || 0));
+  }
+});
+
+test('countUpSteps', () => {
+  assert.deepEqual(countUpSteps({ 500: 1, 100: 1, 25: 2, 5: 1 }).map(s => s.acc), [500, 600, 625, 650, 655]);
+});
+
+test('orderTotals + impuesto half-up', () => {
+  assert.equal(taxFor(1000, 700), 70);
+  assert.equal(taxFor(1050, 700), 74);   // 73.5 -> 74
+  assert.equal(taxFor(1007, 700), 70);   // 70.49 -> 70
+  const o = orderTotals([{ price_cents: 1295, qty: 2 }, { price_cents: 450, qty: 1 }], 700);
+  assert.deepEqual(o, { subtotal: 3040, tax: 213, total: 3253, count: 3 });
+  assert.deepEqual(orderTotals([], 700), { subtotal: 0, tax: 0, total: 0, count: 0 });
+});
