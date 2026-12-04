@@ -9,6 +9,6 @@
  * Si se deja vacío, la app pregunta en el primer uso (y lo guarda en ese dispositivo).
  */
 window.CAJA_CONFIG = {
-  supabaseUrl: '',
-  supabaseAnonKey: '',
+  supabaseUrl: 'https://czqoduyniyrvrenaajid.supabase.co',
+  supabaseAnonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImN6cW9kdXluaXlydnJlbmFhamlkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzNTYxMTksImV4cCI6MjExMTkzMjExOX0.BAiEH0yFYfTjvZWw8K3arkV1fnZgRq5tpFKTX7M6w_E',
 };
