@@ -1,6 +1,6 @@
 /* Service worker: la app abre y cobra aunque se caiga el internet. */
-const CACHE = 'caja-v1.1.0';
-const SHELL = ['/', '/index.html', '/styles.css', '/config.js', '/js/app.js', '/js/money.js', '/js/store.js', '/js/i18n.js', '/js/menu.js', '/icon.svg', '/manifest.webmanifest'];
+const CACHE = 'taro-v1.3.0';
+const SHELL = ['/', '/index.html', '/styles.css', '/config.js', '/js/app.js', '/js/money.js', '/js/store.js', '/js/i18n.js', '/js/menu.js', '/js/scan.js', '/js/scanparse.js', '/icon-192.png', '/icon.svg', '/logo.svg', '/manifest.webmanifest'];
 const SDK = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 
 self.addEventListener('install', e => {
@@ -22,6 +22,14 @@ self.addEventListener('fetch', e => {
     return;
   }
   if (url.origin !== self.location.origin) return; // API de Supabase: siempre red
+  // Lector de Toast (archivos grandes que nunca cambian): caché primero
+  if (url.pathname.startsWith('/vendor/')) {
+    e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(res => {
+      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
+      return res;
+    })));
+    return;
+  }
   // App propia: red primero (actualizaciones inmediatas), caché si no hay internet
   e.respondWith(fetch(req).then(res => {
     if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }

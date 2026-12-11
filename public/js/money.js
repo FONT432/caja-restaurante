@@ -428,3 +428,22 @@ export function orderTotals(lines, bps = 0) {
   const tax = taxFor(subtotal, bps);
   return { subtotal, tax, total: subtotal + tax, count };
 }
+
+/* ------------------------------------------------------------------ */
+/* Fondo fijo de cada caja (ej. siempre deja $100 o $200)               */
+/* ------------------------------------------------------------------ */
+/**
+ * Divide lo contado en: lo que se queda en la caja (fondo fijo exacto) y lo que se retira.
+ * Retira con billetes grandes para que en la caja queden billetes chicos (sirven para dar cambio).
+ * Devuelve { ok, keep, withdraw, withdrawCents, short } — short > 0 si no alcanza para el fondo.
+ */
+export function floatPlan(counts, floatCents) {
+  const c = normCounts(counts);
+  const total = countsTotal(c);
+  if (total < floatCents) return { ok: false, short: floatCents - total, keep: c, withdraw: {}, withdrawCents: 0 };
+  const w = makeChange(total - floatCents, c);
+  if (w) return { ok: true, short: 0, keep: subCounts(c, w), withdraw: w, withdrawCents: total - floatCents };
+  const k = makeChange(floatCents, c);
+  if (k) return { ok: true, short: 0, keep: k, withdraw: subCounts(c, k), withdrawCents: total - floatCents };
+  return { ok: false, short: 0, keep: c, withdraw: {}, withdrawCents: total - floatCents };
+}

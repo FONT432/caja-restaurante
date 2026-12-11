@@ -2,6 +2,7 @@ import * as M from './money.js';
 import { store, uuid, sha256Hex } from './store.js';
 import { I18N } from './i18n.js';
 import { MENU } from './menu.js';
+import { ocrReady, startCamera, stopCamera, readOrder, fileToImage } from './scan.js';
 
 const { fmt, fmtSigned, DENOMS } = M;
 
@@ -181,7 +182,7 @@ function render() {
   document.documentElement.lang = S.lang;
   const app = $('app');
   switch (S.step) {
-    case 'loading': app.innerHTML = `<div class="center-screen"><div class="logo-mark">C</div></div>`; break;
+    case 'loading': app.innerHTML = `<div class="center-screen"><img class="logo-full" src="/logo.svg" alt="Taro"></div>`; break;
     case 'error': app.innerHTML = viewFatal(); break;
     case 'setup': app.innerHTML = viewSetup(); break;
     case 'login': app.innerHTML = viewLogin(); break;
@@ -202,7 +203,7 @@ function goAfterReady() {
 
 /* ---------------------------- Acceso ---------------------------- */
 function authCard(body) {
-  return `<div class="center-screen"><div class="auth-card"><div class="logo-mark">C</div>${body}
+  return `<div class="center-screen"><div class="auth-card"><img class="logo-full" src="/logo.svg" alt="Taro">${body}
     <div class="row" style="margin-top:18px;justify-content:center">${langSwitch()}</div></div></div>`;
 }
 function langSwitch() {
@@ -259,7 +260,7 @@ function viewFirstEmployee() {
 }
 function viewLock() {
   return `<div class="center-screen"><div class="pin-wrap">
-    <div class="logo-mark" style="margin:0 auto 14px;width:54px;height:54px;font-size:26px;border-radius:14px">C</div>
+    <img class="logo-full" src="/logo.svg" alt="Taro">
     <h1>${esc(store.restaurant?.name || '')}</h1>
     <div class="when" id="lockClock"></div>
     <div class="label">${t('enter_pin')}</div>
@@ -295,7 +296,7 @@ function viewShell() {
   const nav = [['register', t('nav_register')], ['takeout', t('nav_takeout')], ['history', t('nav_history')], ['settings', t('nav_settings')]];
   return `<div class="shell">
     <nav class="rail">
-      <div class="logo"><div class="logo-mark">C</div></div>
+      <div class="logo"><img class="logo-mark" src="/icon.svg" alt="Taro"></div>
       ${nav.map(([k, l]) => `<button class="rail-btn ${S.screen === k ? 'active' : ''}" data-act="nav" data-s="${k}">${ICON[k]}<span>${l}</span>${k === 'settings' && store.failed.length ? `<span class="badge">${store.failed.length}</span>` : ''}</button>`).join('')}
       <div class="spacer"></div>
     </nav>
@@ -336,9 +337,47 @@ function screenRegister(el) {
   return registerPOS(el, s);
 }
 
+/* ---------- Fondo fijo de cada caja ---------- */
+const FLOAT_LABEL = 'Fondo fijo';
+const FLOAT_RE = /Fondo fijo:\s*\$?([\d,]+\.\d{2})/i;
+function drawersConfig() {
+  const r = store.restaurant;
+  if (Array.isArray(r?.drawers) && r.drawers.length) return r.drawers;
+  return LSget('caja:drawers:' + rid(), []);
+}
+function configFloat(name) {
+  const d = drawersConfig().find(x => norm(x.name) === norm(name));
+  return d ? d.float_cents : null;
+}
+/** Cuánto debe quedar fijo en esta sesión: lo que se anotó al abrir; si no, lo configurado para esa caja. */
+function sessionFloat(s) {
+  const m = s?.note && String(s.note).match(FLOAT_RE);
+  if (m) return M.parseMoney(m[1]);
+  return s ? configFloat(s.drawer_name) : null;
+}
+function readFloat(id) {
+  const v = ($(id)?.value || '').trim();
+  if (!v) return null;
+  const c = M.parseMoney(v);
+  return c == null || c < 0 ? null : c;
+}
+/** Dibujo de "saca esto / deja esto" para dejar la caja con su fondo fijo. */
+function floatPlanHTML(plan, float) {
+  if (!plan) return '';
+  let body;
+  if (plan.short) body = `<div class="kid-msg">${t('fp_short', { amount: `<b>${fmt(plan.short)}</b>` })}</div>`;
+  else if (!plan.ok) body = `<div class="kid-msg">${t('fp_cant')}</div>`;
+  else body = `
+    <div class="fp-step"><span class="step-n">1</span><div class="grow"><div class="kid-msg">${plan.withdrawCents ? t('fp_take', { amount: `<b>${fmt(plan.withdrawCents)}</b>` }) : t('fp_nothing')}</div>${plan.withdrawCents ? giveSteps(plan.withdraw) : ''}</div></div>
+    <div class="fp-step"><span class="step-n">2</span><div class="grow"><div class="kid-msg">${t('fp_keep', { amount: `<b>${fmt(float)}</b>` })}</div>${giveSteps(plan.keep, false, { verb: t('leave'), count: false })}</div></div>`;
+  return `<div class="float-box"><div class="label accent">${t('fp_title', { amount: fmt(float) })}</div>${body}</div>`;
+}
+
 /* ---------- Apertura ---------- */
 function registerOpen(el) {
   const others = openSessions();
+  const openName = LSget('caja:drawerName', t('drawer_default'));
+  const openFloat = configFloat(openName) ?? LSget('caja:float:' + openName, null);
   const last = [...D().register_sessions].sort((a, b) => b.client_at.localeCompare(a.client_at))[0];
   el.innerHTML = `
     ${others.length ? `<div class="panel"><div class="panel-head"><div><div class="label accent">${t('open_drawers')}</div><div class="muted small">${t('open_drawers_d')}</div></div></div>
@@ -353,11 +392,23 @@ function registerOpen(el) {
           <button class="btn ghost" data-act="count-clear" data-ctx="open">${t('clear')}</button>
         </div>
       </div>
-      <div class="field" style="max-width:320px"><label>${t('drawer_name')}</label><input id="drawerName" maxlength="40" value="${esc(LSget('caja:drawerName', t('drawer_default')))}"></div>
+      ${drawersConfig().length ? `<div class="chips-sel" style="margin-bottom:12px">${drawersConfig().map(d => `<button data-act="pick-drawer" data-name="${esc(d.name)}" data-float="${d.float_cents}">${esc(d.name)} · ${fmt(d.float_cents)}</button>`).join('')}</div>` : ''}
+      <div class="row wrap" style="gap:14px;align-items:flex-start">
+        <div class="field" style="flex:1 1 220px;max-width:320px"><label>${t('drawer_name')}</label><input id="drawerName" maxlength="40" value="${esc(openName)}"></div>
+        <div class="field" style="flex:1 1 220px;max-width:300px"><label>${t('fixed_float')}</label><input id="drawerFloat" inputmode="decimal" autocomplete="off" placeholder="$0.00" value="${openFloat == null ? '' : (openFloat / 100).toFixed(2)}"><div class="muted small" style="margin-top:4px">${t('fixed_float_d')}</div></div>
+      </div>
+      <div class="kid-msg" id="openFloatMsg" style="margin:0 0 12px"></div>
       ${countGrid('open')}
       <button class="btn primary block xl" style="margin-top:16px" data-act="open-session" id="openBtn">${t('open_btn')}</button>
     </div>`;
-  countHooks.open = () => { const b = $('openBtn'); if (b) b.textContent = `${t('open_btn')} · ${fmt(M.countsTotal(S.counts.open || {}))}`; };
+  countHooks.open = () => {
+    const total = M.countsTotal(S.counts.open || {});
+    const b = $('openBtn'); if (b) b.textContent = `${t('open_btn')} · ${fmt(total)}`;
+    const msg = $('openFloatMsg'); if (!msg) return;
+    const f = readFloat('drawerFloat');
+    msg.innerHTML = f == null ? '' : total === f ? `<span class="ok-t">${t('float_exact', { amount: fmt(f) })}</span>`
+      : total < f ? t('float_missing', { amount: `<b>${fmt(f - total)}</b>`, float: fmt(f) }) : t('float_extra', { amount: `<b>${fmt(total - f)}</b>`, float: fmt(f) });
+  };
   countHooks.open();
 }
 function openSession() {
@@ -366,7 +417,9 @@ function openSession() {
   const name = ($('drawerName')?.value || '').trim() || t('drawer_default');
   const go = () => {
     LSset('caja:drawerName', name);
-    const s = store.insert('register_sessions', { drawer_name: name, opened_by: S.employee.id, opening_counts: counts, opening_cents: total, note: null });
+    const f = readFloat('drawerFloat');
+    if (f != null) LSset('caja:float:' + name, f);
+    const s = store.insert('register_sessions', { drawer_name: name, opened_by: S.employee.id, opening_counts: counts, opening_cents: total, note: f != null ? `${FLOAT_LABEL}: ${fmt(f)}` : null });
     LSset(sessionKey(), s.id);
     S.counts.open = {}; S.reg = newSale(); S.regMode = 'pos';
     toast(t('opened_ok', { amount: fmt(total) }));
@@ -382,7 +435,12 @@ const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLow
 const MENU_INDEX = MENU.flatMap(c => c.items.map(i => ({ ...i, cat: c.id, catLabel: c.label, hay: norm(`${i.name} ${i.desc} ${c.label} ${i.group}`) })));
 const taxBps = () => store.restaurant?.tax_bps || 0;
 
-function regTotals() { return M.orderTotals(S.reg.lines, taxBps()); }
+function regTotals() {
+  const o = S.reg.taxOverride;
+  if (o == null) return M.orderTotals(S.reg.lines, taxBps());
+  const b = M.orderTotals(S.reg.lines, 0);           // impuesto tal cual lo cobró Toast
+  return { ...b, tax: o, total: b.subtotal + o };
+}
 
 function registerPOS(el, s) {
   el.innerHTML = `
@@ -403,6 +461,7 @@ function registerPOS(el, s) {
       <div class="row between">
         <div class="label accent">${t('order')}</div>
         <div class="row" style="gap:6px">
+          <button class="btn sm scan-btn" data-act="scan-open">${ICON_CAM}${t('scan_btn')}</button>
           <button class="btn sm" data-act="amount-modal" data-purpose="manual">${ICON.plus}${t('other_amount')}</button>
           <button class="btn sm ghost" data-act="pos-clear">${t('new_sale')}</button>
         </div>
@@ -456,6 +515,7 @@ function renderMenuGrid() {
 
 function addLine(item, price) {
   const R = S.reg;
+  R.taxOverride = null;
   const line = R.lines.find(l => l.id === item.id && l.price_cents === price);
   if (line) line.qty++;
   else R.lines.push({ id: item.id, name: item.name, price_cents: price, qty: 1 });
@@ -493,10 +553,10 @@ function refreshPOS() {
         </div>
         <div class="tl-sum">${fmt(l.price_cents * l.qty)}</div>
       </div>`).join('')
-    : `<div class="ticket-empty"><span class="step-n">1</span>${t('tap_menu_hint')}</div>`;
+    : `<div class="ticket-empty"><span class="step-n">1</span><div>${t('tap_menu_hint')}<br><button class="link-btn" data-act="scan-open">${t('scan_or')}</button></div></div>`;
   $('totals').innerHTML = `
     ${tot.tax ? `<div class="trow"><span>${t('subtotal')}</span><b>${fmt(tot.subtotal)}</b></div>
-    <div class="trow"><span>${t('tax')} (${(taxBps() / 100).toFixed(2).replace(/\.?0+$/, '')}%)</span><b>${fmt(tot.tax)}</b></div>` : ''}
+    <div class="trow"><span>${t('tax')} (${S.reg.taxOverride != null ? 'Toast' : (taxBps() / 100).toFixed(2).replace(/\.?0+$/, '') + '%'})</span><b>${fmt(tot.tax)}</b></div>` : ''}
     <div class="trow big"><span>${t('total_due')}${tot.count ? ` <span class="dim small">· ${t(tot.count === 1 ? 'n_item' : 'n_items', { n: tot.count })}</span>` : ''}</span><b>${fmt(tot.total)}</b></div>`;
 
   // Pago rápido
@@ -550,19 +610,19 @@ function bigMoney(v) {
   return `<span class="bigcoin c-${v}">${v}¢</span>`;
 }
 function moneyPile(v, n) {
-  const show = Math.min(n, 6);
+  const show = Math.min(n, DENOMS.find(x => x.v === Number(v)).kind === 'bill' ? 3 : 4);
   return `<span class="pile-pics">${Array.from({ length: show }, () => bigMoney(v)).join('')}${n > show ? `<span class="more">+${n - show}</span>` : ''}</span>`;
 }
 /** Instrucciones paso a paso: "Toma 1 billete de $5" con dibujo. */
-function giveSteps(counts, compact = false) {
+function giveSteps(counts, compact = false, { verb = t('take'), count: showCount = true } = {}) {
   const rows = DENOMS.filter(d => counts?.[d.v]).map((d, i) => `
     <div class="give-row ${compact ? 'compact' : ''}">
       <span class="give-n">${i + 1}</span>
       ${moneyPile(d.v, counts[d.v])}
-      <span class="give-txt">${t('take')} <b>${moneyName(d.v, counts[d.v])}</b></span>
+      <span class="give-txt">${verb} <b>${moneyName(d.v, counts[d.v])}</b></span>
     </div>`).join('');
   const steps = M.countUpSteps(counts);
-  const count = steps.length > 1 ? `<div class="count-up"><span class="label">${t('count_aloud')}</span>
+  const count = showCount && steps.length > 1 ? `<div class="count-up"><span class="label">${t('count_aloud')}</span>
     ${steps.map((s, i) => `<span class="cu ${i === steps.length - 1 ? 'last' : ''}">${fmt(s.acc)}</span>`).join('<span class="cu-arrow">→</span>')}
     <span class="cu-ok">✓</span></div>` : '';
   return `<div class="give-list">${rows}</div>${count}`;
@@ -598,6 +658,7 @@ function refreshDrawerMini(st = drawerNow()) {
   el.innerHTML = `
     <div class="db-main"><span class="label accent">${esc(s.drawer_name)}</span>
       <span class="db-amt">${fmt(st.expected)}</span><span class="muted small">${t('expected_in_drawer')}</span></div>
+    ${sessionFloat(s) != null ? `<div class="db-stat"><span class="muted small">${t('fixed_float_short')}</span><b>${fmt(sessionFloat(s))}</b></div>` : ''}
     <div class="db-stat"><span class="muted small">${t('cash_sales')}</span><b class="accent-t">${fmt(st.sales)}</b><span class="dim small">${t('n_sales', { n: st.salesCount })}</span></div>
     ${!st.consistent ? `<div class="err-box" style="margin:0">${t('inconsistent')}</div>` : ''}
     <div class="db-actions">
@@ -643,7 +704,7 @@ function completeSale() {
     amount_cents: R.total,
     in_counts: M.normCounts(R.tendered), out_counts: M.normCounts(r.changeCounts),
     in_cents: r.tendered, out_cents: r.change,
-    reference: R.ref || null, reason: null, note: null,
+    reference: R.ref || null, reason: null, note: R.fromToast ? 'Escaneado de Toast' : null,
     items, subtotal_cents: items ? tot.subtotal : null, tax_cents: items ? tot.tax : null,
   });
   S.reg = newSale();
@@ -652,6 +713,98 @@ function completeSale() {
   renderMenuGrid();
   refreshPOS();
   const ref = $('posRef'); if (ref) ref.value = '';
+}
+
+/* --- Escanear la pantalla de Toast con la cámara --- */
+const ICON_CAM = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.6"/></svg>';
+const ICON_IMG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let scanStream = null, scanRun = 0;
+function setScanStatus(msg, bad = false) {
+  if (S.modal?.type === 'scan') S.modal.status = msg;
+  const el = $('scanStatus'); if (el) { el.textContent = msg; el.classList.toggle('bad', bad); }
+}
+function scanClose() { scanRun++; stopCamera(scanStream); scanStream = null; }
+async function scanOpen() {
+  scanClose();
+  const run = scanRun;
+  S.modal = { type: 'scan', status: t('scan_starting') };
+  renderModal();
+  const ready = ocrReady();
+  try {
+    scanStream = await startCamera($('scanVideo'));
+    if (run !== scanRun) return stopCamera(scanStream);
+  } catch (e) {
+    $('scanVideoWrap')?.classList.add('off');
+    return setScanStatus(e?.name === 'NotAllowedError' ? t('scan_denied') : t('scan_no_camera'), true);
+  }
+  setScanStatus(t('scan_loading'));
+  try { await ready; } catch { return setScanStatus(t('scan_error'), true); }
+  setScanStatus(t('scan_point'));
+  let lastSig = null;
+  while (run === scanRun && S.modal?.type === 'scan') {
+    const v = $('scanVideo');
+    if (!v || v.readyState < 2) { await sleep(300); continue; }
+    try {
+      const force = S.modal.force; S.modal.force = false;
+      const r = await readOrder(v, MENU_INDEX, { taxBps: taxBps() });
+      if (run !== scanRun || S.modal?.type !== 'scan') return;
+      const found = r.lines.length || r.total_cents;
+      const sig = r.lines.map(l => `${l.name}${l.qty}${l.unit_cents}`).join('|') + '#' + r.total_cents;
+      if (found && (force || r.agrees === true || sig === lastSig)) { buzz(); return scanFound(r); }
+      if (force && !found) setScanStatus(t('scan_nothing'), true);
+      else setScanStatus(found ? t('scan_seeing', { n: r.lines.length }) : t('scan_point'));
+      lastSig = found ? sig : null;
+    } catch { setScanStatus(t('scan_error'), true); await sleep(1200); }
+    await sleep(200);
+  }
+}
+async function scanFromFile(file) {
+  scanClose();
+  setScanStatus(t('scan_reading'));
+  try {
+    const img = await fileToImage(file);
+    const r = await readOrder(img, MENU_INDEX, { taxBps: taxBps() });
+    if (!r.lines.length && !r.total_cents) return setScanStatus(t('scan_nothing'), true);
+    scanFound(r);
+  } catch { setScanStatus(t('scan_error'), true); }
+}
+function scanFound(r) {
+  scanClose();
+  S.modal = { type: 'scanReview', r, lines: r.lines.map(l => ({ ...l, name: l.unnamed ? t('scan_unnamed') : l.name })), useTax: r.tax_cents != null };
+  renderModal();
+}
+function scanAdd(totalOnly) {
+  const m = S.modal; const R = S.reg;
+  const before = M.orderTotals(R.lines, taxBps());
+  let n = 0;
+  if (totalOnly) {
+    R.lines.push({ id: 'toast-total', name: t('toast_total_line'), price_cents: m.r.total_cents, qty: 1 }); n = 1;
+    R.taxOverride = R.lines.length > 1 ? before.tax : 0;
+  } else {
+    for (const l of m.lines.filter(x => x.qty > 0)) {
+      const id = l.id || 'toast-' + norm(l.name).replace(/[^a-z0-9]+/g, '-');
+      const ex = R.lines.find(x => x.id === id && x.price_cents === l.unit_cents);
+      if (ex) ex.qty += l.qty; else R.lines.push({ id, name: l.name, price_cents: l.unit_cents, qty: l.qty });
+      n += l.qty;
+    }
+    const sub = m.lines.reduce((a, l) => a + l.unit_cents * l.qty, 0);
+    const typed = M.parseMoney($('scanToastTotal')?.value || '');
+    let toastTax = null;
+    if (typed != null && typed > 0) {                       // el cajero escribió el total del botón Pay
+      if (typed < sub || typed - sub > sub * 0.3) return toast(t('scan_total_bad', { total: fmt(typed), sub: fmt(sub) }), 'warn');
+      toastTax = typed - sub;
+    } else if (m.useTax && m.r.tax_cents != null) {
+      toastTax = m.r.tax_inferred ? m.r.total_cents - sub : m.r.tax_cents;   // impuesto = total de Toast − platos
+      if (toastTax < 0) toastTax = null;
+    }
+    R.taxOverride = toastTax != null ? before.tax + toastTax : null;
+  }
+  R.fromToast = true;
+  S.modal = null; renderModal();
+  onOrderChanged();
+  toast(t('scan_added', { n }));
+  $('quick')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 /* --- Teclado en ventana: monto manual, precio de un plato o lo recibido --- */
@@ -734,6 +887,7 @@ function registerClose(el, s) {
       <div class="row"><button class="btn ghost" data-act="cancel-close">${t('cancel')}</button></div>
     </div>
     ${countGrid('close')}
+    <div class="field" style="margin-top:14px;max-width:300px"><label>${t('fixed_float')}</label><input id="closeFloat" inputmode="decimal" autocomplete="off" placeholder="$0.00" value="${sessionFloat(s) == null ? '' : (sessionFloat(s) / 100).toFixed(2)}"><div class="muted small" style="margin-top:4px">${t('fixed_float_close_d')}</div></div>
     <div class="field" style="margin-top:14px"><label>${t('note_optional')}</label><textarea id="closeNote" rows="2" maxlength="500"></textarea></div>
     <button class="btn primary block xl" data-act="close-review">${t('close_review')}</button>
   </div>`;
@@ -742,7 +896,9 @@ function closeReviewModal() {
   const s = currentSession(); const st = drawerNow();
   const counted = M.normCounts(S.counts.close);
   const countedCents = M.countsTotal(counted);
-  S.modal = { type: 'closeReview', s, st, counted, countedCents, variance: countedCents - st.expected, note: ($('closeNote')?.value || '').trim() };
+  const float = readFloat('closeFloat');
+  const plan = float != null ? M.floatPlan(counted, float) : null;
+  S.modal = { type: 'closeReview', s, st, counted, countedCents, variance: countedCents - st.expected, note: ($('closeNote')?.value || '').trim(), float, plan };
   renderModal();
 }
 function confirmClose() {
@@ -750,11 +906,11 @@ function confirmClose() {
   const c = store.insert('register_closings', {
     session_id: m.s.id, employee_id: S.employee.id, counted_counts: m.counted, counted_cents: m.countedCents,
     expected_cents: m.st.expected, variance_cents: m.variance, sales_cents: m.st.sales, sales_count: m.st.salesCount,
-    note: m.note || null,
+    note: [m.note, m.plan?.ok ? `${FLOAT_LABEL}: ${fmt(m.float)} · Retirar: ${fmt(m.plan.withdrawCents)}` : null].filter(Boolean).join(' · ') || null,
   });
   localStorage.removeItem(sessionKey());
   S.counts.close = {}; S.regMode = 'pos';
-  S.modal = { type: 'closingReport', closing: c };
+  S.modal = { type: 'closingReport', closing: c, plan: m.plan, float: m.float };
   renderScreen(); renderModal();
 }
 
@@ -1003,6 +1159,15 @@ function screenSettings(el) {
         <div class="field"><label>${t('tax_rate')}</label><input id="setTax" inputmode="decimal" value="${((r.tax_bps || 0) / 100).toFixed(2)}" ${mgr ? '' : 'disabled'}><div class="muted small" style="margin-top:4px">${t('tax_rate_d')}</div></div>
         ${mgr ? `<button class="btn primary" data-act="set-save">${t('save')}</button>` : `<div class="muted small">${t('manager_only')}</div>`}
       </div>
+      ${mgr ? `<div class="panel">
+        <div class="label accent">${t('set_drawers')}</div>
+        <div class="muted small" style="margin:4px 0 12px">${t('set_drawers_d')}</div>
+        <div id="drawerRows" class="stack" style="gap:8px">${(drawersConfig().length ? drawersConfig() : [{ name: t('drawer_default'), float_cents: 10000 }]).map(drawerRow).join('')}</div>
+        <div class="row wrap" style="margin-top:12px">
+          <button class="btn" data-act="drawer-add">${ICON.plus}${t('add_drawer')}</button>
+          <button class="btn primary" data-act="drawers-save">${t('save')}</button>
+        </div>
+      </div>` : ''}
       <div class="panel">
         <div class="label accent" style="margin-bottom:12px">${t('set_device')}</div>
         <div class="field"><label>${t('language')}</label>${langSwitch()}</div>
@@ -1017,7 +1182,7 @@ function screenSettings(el) {
           <div>${t('last_sync')}</div><div>${store.lastSync ? fmtDT(store.lastSync) : '—'}</div>
           ${store.user ? `<div>${t('account')}</div><div class="selectable">${esc(store.user.email)}</div>` : ''}
         </div>
-        ${store.failed.length ? `<div class="err-box" style="margin-top:12px">${t('failed_n', { n: store.failed.length })}<br><span class="small">${esc(store.failed[0].error)}</span></div>
+        ${store.failed.length ? `<div class="err-box" style="margin-top:12px">${t('failed_n', { n: store.failed.length })}<br><span class="small">${/PGRST204|column|schema cache/i.test(store.failed[0].error) ? t('need_schema') : esc(store.failed[0].error)}</span></div>
           <button class="btn" data-act="retry-failed">${t('retry')}</button>` : ''}
         <div class="row wrap" style="margin-top:12px">
           ${store.mode === 'cloud' ? `<button class="btn" data-act="sync-now">${t('sync_now')}</button><button class="btn danger" data-act="sign-out">${t('sign_out')}</button>` : ''}
@@ -1035,6 +1200,21 @@ function screenSettings(el) {
         </div>`).join('')}</div>` : `<div class="muted">${t('manager_only')}</div>`}
     </div>
   </div>`;
+}
+function drawerRow(d) {
+  return `<div class="row drawer-row" style="gap:8px">
+    <input class="dr-name grow" maxlength="40" placeholder="${t('drawer_name')}" value="${esc(d.name)}">
+    <input class="dr-float" inputmode="decimal" placeholder="$100.00" style="width:130px" value="${d.float_cents == null ? '' : (d.float_cents / 100).toFixed(2)}">
+    <button class="x-btn sm" data-act="drawer-del" aria-label="${t('remove')}">${ICON.x}</button>
+  </div>`;
+}
+async function saveDrawers() {
+  const list = [...document.querySelectorAll('.drawer-row')].map(r => ({ name: r.querySelector('.dr-name').value.trim(), float_cents: M.parseMoney(r.querySelector('.dr-float').value || '0') })).filter(x => x.name);
+  if (list.some(x => x.float_cents == null) || new Set(list.map(x => norm(x.name))).size !== list.length) return toast(t('invalid_value'), 'warn');
+  LSset('caja:drawers:' + rid(), list);
+  try { await store.updateRestaurant({ drawers: list }); toast(t('saved')); }
+  catch { toast(t('drawers_local'), 'warn'); }
+  renderScreen();
 }
 function empModal(id = null) {
   const e = id ? D().employees.find(x => x.id === id) : null;
@@ -1112,6 +1292,43 @@ function renderModal() {
         `<button class="btn" data-act="modal-close">${t('cancel')}</button><button class="btn primary" data-act="amount-ok">${t('confirm')} · Enter</button>`);
       break;
     }
+    case 'scan': {
+      el.innerHTML = modalFrame(t('scan_title'), `
+        <div class="scan-view" id="scanVideoWrap"><video id="scanVideo" playsinline muted autoplay></video><div class="scan-frame"></div></div>
+        <div class="scan-status" id="scanStatus">${esc(m.status || '')}</div>
+        <div class="muted small">${t('scan_tip')}</div>`,
+        `<label class="btn" for="scanFile">${ICON_IMG}${t('scan_file')}<input type="file" id="scanFile" accept="image/*" capture="environment" hidden></label>
+         <button class="btn" data-act="modal-close">${t('cancel')}</button>
+         <button class="btn primary" data-act="scan-now">${ICON_CAM}${t('scan_now')}</button>`, true);
+      break;
+    }
+    case 'scanReview': {
+      const r = m.r; const keep = m.lines.filter(l => l.qty > 0);
+      const sub = keep.reduce((a, l) => a + l.unit_cents * l.qty, 0);
+      const target = r.subtotal_cents ?? (r.total_cents != null && r.tax_cents != null ? r.total_cents - r.tax_cents : null);
+      const agrees = r.agrees === false && sub === r.sum_cents ? false : target != null ? sub === target : null;
+      const badge = st => `<span class="badge ${st}">${t('st_' + st)}</span>`;
+      el.innerHTML = modalFrame(t('scan_review_title'), `
+        <div class="muted" style="margin-bottom:10px">${t('scan_review_d')}</div>
+        ${m.lines.length ? `<div class="ticket static">${m.lines.map((l, i) => `<div class="tline ${l.qty ? '' : 'off'}">
+          <div class="tl-name">${esc(l.name)}${l.raw && norm(l.raw) !== norm(l.name) ? `<div class="dim small">${t('read_as')}: “${esc(l.raw)}”</div>` : ''}<div>${badge(l.status)} <span class="dim small">${fmt(l.unit_cents)}${l.status === 'check' && l.menu_unit != null && l.menu_unit !== l.unit_cents ? ` · Toast ${fmt(l.toast_unit)} / ${t('menu_word')} ${fmt(l.menu_unit)}` : ''}</span></div></div>
+          <div class="tl-qty"><button class="qbtn" data-act="scan-qty" data-i="${i}" data-delta="-1">−</button><b>${l.qty}</b><button class="qbtn plus" data-act="scan-qty" data-i="${i}" data-delta="1">+</button></div>
+          <div class="tl-sum">${fmt(l.unit_cents * l.qty)}</div></div>`).join('')}</div>` : `<div class="kid-msg">${t('scan_no_items')}</div>`}
+        <div class="toast-sum">
+          <div class="trow"><span>${t('our_sum')}</span><b>${fmt(sub)}</b></div>
+          ${r.subtotal_cents != null || r.tax_cents != null || r.total_cents != null ? `<div class="trow dim"><span>${t('toast_says')}</span><span>${[r.subtotal_cents != null ? `${t('subtotal')} ${fmt(r.subtotal_cents)}` : '', r.tax_cents != null ? `${t('tax')} ${fmt(r.tax_cents)}` : '', r.total_cents != null ? `${t('total_word')} ${fmt(r.total_cents)}` : ''].filter(Boolean).join(' · ')}</span></div>` : ''}
+          ${agrees === true ? `<div class="kid-msg ok-t">${t('scan_agrees')}</div>`
+            : agrees === false && r.tax_inferred && sub === r.sum_cents ? `<div class="kid-msg warn-t">${t('scan_tax_mismatch', { tax: fmt(r.tax_cents), pct: (r.tax_cents * 100 / Math.max(1, sub)).toFixed(1) })}</div>`
+            : agrees === false ? `<div class="kid-msg warn-t">${t('scan_disagrees', { diff: fmt(Math.abs(target - sub)) })}</div>` : ''}
+          ${r.total_cents == null ? `<div class="kid-msg" style="margin-top:8px">${t('scan_no_total')}</div>
+            <input id="scanToastTotal" inputmode="decimal" autocomplete="off" placeholder="${t('scan_toast_total_ph')}" style="margin-top:6px">` : ''}
+          ${r.tax_cents != null ? `<label class="check-row"><input type="checkbox" data-act="scan-tax" ${m.useTax ? 'checked' : ''}> ${r.tax_inferred ? t('scan_use_total', { total: fmt(r.total_cents), amount: fmt(r.tax_cents) }) : t('scan_use_tax', { amount: fmt(r.tax_cents) })}</label>` : ''}
+          ${r.total_cents ? `<button class="btn block" style="margin-top:10px" data-act="scan-total-only">${t('scan_total_only', { amount: fmt(r.total_cents) })}</button>` : ''}
+        </div>`,
+        `<button class="btn" data-act="scan-again">${ICON_CAM}${t('scan_again')}</button>
+         <button class="btn primary" data-act="scan-add" ${keep.length ? '' : 'disabled'}>${t('scan_add', { n: keep.reduce((a, l) => a + l.qty, 0) })}</button>`, true);
+      break;
+    }
     case 'inventory': {
       const st = drawerNow();
       el.innerHTML = modalFrame(t('see_bills'), `
@@ -1177,12 +1394,13 @@ function renderModal() {
           <div class="big">${t('counted')}</div><div class="big">${fmt(m.countedCents)}</div>
           <div class="big">${t('variance')}</div><div class="big ${v === 0 ? 'ok-t' : 'danger-t'}">${fmtSigned(v)}</div>
         </div>
+        ${floatPlanHTML(m.plan, m.float)}
         ${rows ? `<table class="tbl" style="margin-top:14px"><thead><tr><th>${t('denom')}</th><th>${t('system')}</th><th>${t('counted')}</th><th>${t('diff')}</th></tr></thead><tbody>${rows}</tbody></table>` : ''}`,
         `<button class="btn" data-act="modal-close">${t('recount_again')}</button><button class="btn primary" data-act="close-confirm">${t('close_confirm')}</button>`, true);
       break;
     }
     case 'closingReport': {
-      el.innerHTML = modalFrame(t('closing_saved'), closingDetail(m.closing),
+      el.innerHTML = modalFrame(t('closing_saved'), closingDetail(m.closing) + floatPlanHTML(m.plan, m.float),
         `<button class="btn" data-act="print-closing" data-id="${m.closing.id}">${ICON.print}${t('print')}</button><button class="btn primary" data-act="modal-close">${t('done')}</button>`);
       break;
     }
@@ -1400,10 +1618,23 @@ async function onAct(act, el) {
     case 'line-qty': {
       const l = S.reg.lines[Number(ds.i)]; if (!l) break;
       l.qty += Number(ds.delta);
+      S.reg.taxOverride = null;
       if (l.qty <= 0) S.reg.lines.splice(Number(ds.i), 1);
       onOrderChanged(); break;
     }
     case 'amount-modal': amountModal(ds.purpose); break;
+    case 'scan-open': scanOpen(); break;
+    case 'scan-now': if (S.modal?.type === 'scan') { S.modal.force = true; setScanStatus(t('scan_reading')); } break;
+    case 'scan-qty': { const l = S.modal.lines[Number(ds.i)]; l.qty = Math.max(0, l.qty + Number(ds.delta)); const tv = $('scanToastTotal')?.value; renderModal(); if (tv && $('scanToastTotal')) $('scanToastTotal').value = tv; break; }
+    case 'scan-del': S.modal.lines[Number(ds.i)].qty = 0; renderModal(); break;
+    case 'scan-tax': S.modal.useTax = !S.modal.useTax; renderModal(); break;
+    case 'scan-again': scanOpen(); break;
+    case 'scan-add': scanAdd(false); break;
+    case 'scan-total-only': scanAdd(true); break;
+    case 'pick-drawer': $('drawerName').value = ds.name; $('drawerFloat').value = (Number(ds.float) / 100).toFixed(2); el.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === el)); countHooks.open(); break;
+    case 'drawer-add': $('drawerRows').insertAdjacentHTML('beforeend', drawerRow({ name: '', float_cents: null })); $('drawerRows').lastElementChild.querySelector('input').focus(); break;
+    case 'drawer-del': el.closest('.drawer-row').remove(); break;
+    case 'drawers-save': saveDrawers(); break;
     case 'amount-ok': amountOk(); break;
     case 'show-inventory': S.modal = { type: 'inventory' }; renderModal(); break;
     case 'break-done': applyBreak(); break;
@@ -1482,7 +1713,8 @@ async function onAct(act, el) {
     case 'sign-out': confirmModal(t('sign_out'), t('sign_out_d'), () => store.signOut()); break;
 
     /* --- modales --- */
-    case 'modal-close': if (S.modal?.type === 'mgrPin' && S.modal.prev) { S.modal = S.modal.prev; } else S.modal = null; renderModal(); break;
+    case 'modal-close': if (S.modal?.type === 'scan') scanClose();
+      if (S.modal?.type === 'mgrPin' && S.modal.prev) { S.modal = S.modal.prev; } else S.modal = null; renderModal(); break;
     case 'modal-bg': break;
     case 'confirm-ok': { const fn = S.modal.onOk; S.modal = null; renderModal(); fn(); break; }
   }
@@ -1585,11 +1817,14 @@ function bind() {
     else if (el.id === 'toSales') { S.takeout.sales = el.value; refreshTakeout(); }
     else if (el.id === 'toNote') S.takeout.note = el.value;
     else if (el.id === 'posRef') S.reg.ref = el.value;
+    else if (el.id === 'drawerFloat') countHooks.open?.();
+    else if (el.id === 'drawerName') { const f = configFloat(el.value.trim()); if (f != null) { $('drawerFloat').value = (f / 100).toFixed(2); countHooks.open?.(); } }
     else if (el.id === 'menuQ') { S.menuQ = el.value; $('menuQx').classList.toggle('hidden', !el.value); renderMenuGrid(); $('menuGrid').scrollTop = 0; }
     else if (el.id === 'hQ') { S.hist.q = el.value; refreshHistory(); }
     else if (el.id === 'moveReason' && S.modal) S.modal.reason = el.value;
   });
   document.addEventListener('change', e => {
+    if (e.target.id === 'scanFile' && e.target.files?.[0]) scanFromFile(e.target.files[0]);
     if (e.target.id === 'hType') { S.hist.type = e.target.value; refreshHistory(); }
     if (e.target.id === 'hEmp') { S.hist.emp = e.target.value; refreshHistory(); }
   });

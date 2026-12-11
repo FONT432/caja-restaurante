@@ -303,7 +303,15 @@ do $$ begin
     alter table public.restaurants add constraint tax_bps_ok check (tax_bps between 0 and 3000);
   end if;
 end $$;
-grant update (name, takeout_float_cents, currency, tax_bps) on public.restaurants to authenticated;
+-- Cajas y su fondo fijo: [{"name":"Caja 1","float_cents":10000}, ...]
+alter table public.restaurants add column if not exists drawers jsonb not null default '[]'::jsonb;
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'drawers_ok') then
+    alter table public.restaurants add constraint drawers_ok check (
+      jsonb_typeof(drawers) = 'array' and jsonb_array_length(drawers) <= 50 and pg_column_size(drawers) < 20000);
+  end if;
+end $$;
+grant update (name, takeout_float_cents, currency, tax_bps, drawers) on public.restaurants to authenticated;
 grant update (name, pin_hash, role, active) on public.employees to authenticated;
 revoke insert on public.restaurants, public.members, public.audit_log from authenticated;
 grant usage, select on all sequences in schema public to authenticated;
