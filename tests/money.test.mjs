@@ -231,3 +231,16 @@ test('orderTotals + impuesto half-up', () => {
   assert.deepEqual(o, { subtotal: 3040, tax: 213, total: 3253, count: 3 });
   assert.deepEqual(orderTotals([], 700), { subtotal: 0, tax: 0, total: 0, count: 0 });
 });
+
+test('floatPlan: deja el fondo fijo exacto y retira con billetes grandes', async () => {
+  const { floatPlan, countsTotal } = await import('../public/js/money.js');
+  const p = floatPlan({ 5000: 2, 2000: 3, 500: 4, 100: 10, 25: 4 }, 10000);
+  assert.equal(p.ok, true);
+  assert.equal(countsTotal(p.keep), 10000);
+  assert.equal(p.withdrawCents, countsTotal({ 5000: 2, 2000: 3, 500: 4, 100: 10, 25: 4 }) - 10000);
+  assert.equal(countsTotal(p.withdraw), p.withdrawCents);
+  assert.ok((p.keep[100] || 0) >= 1, 'los billetes chicos se quedan');
+  assert.deepEqual(floatPlan({ 2000: 4 }, 10000).short, 2000);
+  assert.equal(floatPlan({ 2000: 6 }, 10000).ok, true);
+  assert.equal(floatPlan({ 5000: 1, 2000: 1 }, 6000).ok, false);
+});

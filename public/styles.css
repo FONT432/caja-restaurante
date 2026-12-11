@@ -416,7 +416,7 @@ select { background-image: linear-gradient(45deg, transparent 50%, var(--muted) 
 .pile-pics > .bigcoin + .bigcoin { margin-left: -24px; }
 .pile-pics .more { margin-left: 6px; font-weight: 900; color: var(--muted); }
 .give-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-.give-row { display: grid; grid-template-columns: 30px 150px 1fr; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border-2); }
+.give-row { display: grid; grid-template-columns: 30px 172px 1fr; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border-2); }
 .give-n { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: var(--surface-3); font-weight: 900; font-size: 14px; flex-shrink: 0; }
 .give-txt { font-size: 17px; font-weight: 700; line-height: 1.3; }
 .give-txt b { font-size: 18px; }
@@ -441,6 +441,8 @@ select { background-image: linear-gradient(45deg, transparent 50%, var(--muted) 
   .drawer-bar .db-actions { margin-left: 0; }
 }
 @media (max-width: 520px) {
+  .modal-foot { flex-wrap: wrap; }
+  .modal-foot > .btn, .modal-foot > label.btn { flex: 1 1 40%; min-width: 0; }
   .menu-grid { grid-template-columns: repeat(2, 1fr); }
   .give-row { grid-template-columns: 28px 1fr; }
   .give-row .pile-pics { grid-column: 2; }
@@ -450,6 +452,37 @@ select { background-image: linear-gradient(45deg, transparent 50%, var(--muted) 
   .inv-row { grid-template-columns: 96px 1fr auto; } .inv-row .dim { display: none; }
   .drawer-bar .db-actions .btn { flex: 1 1 45%; }
 }
+
+/* ---------- Escáner de Toast ---------- */
+.scan-btn { border-color: var(--accent-line); color: var(--accent); }
+.link-btn { background: none; border: 0; padding: 6px 0 0; color: var(--accent); font-weight: 800; font-size: 14.5px; text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+.scan-view { position: relative; width: 100%; aspect-ratio: 4 / 3; max-height: 56dvh; border-radius: var(--radius); overflow: hidden; background: #000; }
+.scan-view.off { aspect-ratio: auto; height: 90px; }
+.scan-view video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.scan-frame { position: absolute; inset: 7%; border-radius: 14px; box-shadow: 0 0 0 9999px rgba(0,0,0,.28); border: 3px solid rgba(255,255,255,.85); }
+.scan-frame::after { content: ''; position: absolute; left: 4%; right: 4%; height: 3px; top: 10%; background: var(--accent); box-shadow: 0 0 14px var(--accent); animation: scanline 1.8s ease-in-out infinite alternate; }
+@keyframes scanline { to { top: 88%; } }
+.scan-status { font-size: 17px; font-weight: 800; margin: 12px 0 4px; line-height: 1.35; }
+.scan-status.bad { color: var(--warn); }
+.modal-foot label.btn { cursor: pointer; }
+.badge { display: inline-block; font-size: 11.5px; font-weight: 800; padding: 2px 7px; border-radius: 6px; margin-top: 4px; }
+.badge.ok { background: var(--ok-soft); color: var(--ok); }
+.badge.check { background: var(--warn-soft); color: var(--warn); }
+.badge.unknown { background: var(--surface-3); color: var(--muted); }
+.tline.off { opacity: .4; }
+.toast-sum { margin-top: 12px; padding: 12px; border-radius: 10px; background: var(--bg-deep); border: 1px solid var(--border); }
+.check-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-weight: 700; font-size: 15px; }
+.check-row input { -webkit-appearance: auto; appearance: auto; width: 22px; height: 22px; min-height: 0; padding: 0; accent-color: var(--accent); flex-shrink: 0; }
+
+/* ---------- Fondo fijo ---------- */
+.float-box { margin-top: 14px; padding: 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--accent-line); display: flex; flex-direction: column; gap: 12px; }
+.fp-step { display: flex; gap: 12px; align-items: flex-start; }
+.drawer-row .dr-float { flex: 0 0 130px; }
+img.logo-mark { background: none; object-fit: cover; }
+img.logo-full { display: block; width: 168px; max-width: 60vw; height: auto; margin: 0 auto 18px; }
+
+/* Botón "Borrar" del teclado del PIN: texto chico que cabe en el círculo */
+.pin-wrap .keypad .key.fn { font-size: 15px; font-weight: 800; letter-spacing: .02em; color: var(--muted); }
 
 /* ---------- Responsive ---------- */
 @media (max-height: 860px) and (min-width: 821px) {
